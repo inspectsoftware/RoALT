@@ -508,6 +508,10 @@ impl Run {
                 self.set_stage(i, BulkStage::Ticket);
                 let refused = match crate::commands::launch_tracked(&self.app, &s, a.id, target.clone(), Some(req.delay_ms), req.fps_cap, true).await {
                     Ok((info, inst)) => {
+                        // A rejoin or restart of this client picks its next server by the same rule.
+                        if spread.is_some() && matches!(target, LaunchTarget::Server { .. }) {
+                            s.tracker.set_spread(&inst.id, Some(req.same_server));
+                        }
                         self.update(|p| {
                             p.items[i].instance_id = Some(inst.id.clone());
                             p.items[i].stage = BulkStage::Starting;
@@ -635,12 +639,7 @@ impl Run {
     async fn spread(&self, req: &BulkRequest) -> Option<Spread> {
         let (place_id, cookie) = self.resolve_place(req).await?;
         let s = self.app.state::<App>();
-        let order = match req.same_server {
-            SameServer::Closest => ServerOrder::BestLatency,
-            SameServer::MostFull => ServerOrder::OccupancyDesc,
-            SameServer::MostEmpty => ServerOrder::OccupancyAsc,
-            _ => ServerOrder::Recommended,
-        };
+        let order = order_for(req.same_server);
         let public = match server_page(&s.api, self.accounts[0].id, &cookie, place_id, order).await {
             Ok(list) => fresh_first(spread_list(list, req.same_server), &self.recent_servers(place_id)),
             Err(e) => {
@@ -654,17 +653,7 @@ impl Run {
     /// The servers of the game the user's accounts are in now or joined in the last hour: a
     /// spreading batch hands those out last (`fresh_first`). Unreadable history counts as none.
     fn recent_servers(&self, place_id: i64) -> HashSet<String> {
-        let s = self.app.state::<App>();
-        let since = crate::commands::now_ms() - RECENT_SERVER_MS;
-        let mut recent: HashSet<String> = s
-            .db
-            .servers_since(place_id, since)
-            .inspect_err(|e| log::debug!("bulk batch {}: server history unreadable: {e}", self.batch_id))
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        recent.extend(s.tracker.list().into_iter().filter(|i| i.state != InstanceState::Exited).filter_map(|i| i.job_id));
-        recent
+        recent_servers(&self.app.state::<App>(), place_id)
     }
 
     /// One account's server in a spreading batch: a private server it owns (`OwnPrivate`), else
@@ -805,6 +794,54 @@ impl Run {
             self.app.state::<App>().remote.notify_bulk_progress(p);
         }
     }
+}
+
+/// The servers of `place_id`'s game the user's accounts are in now or joined in the last hour.
+/// Unreadable history counts as none.
+fn recent_servers(s: &App, place_id: i64) -> HashSet<String> {
+    let since = crate::commands::now_ms() - RECENT_SERVER_MS;
+    let mut recent: HashSet<String> = s
+        .db
+        .servers_since(place_id, since)
+        .inspect_err(|e| log::debug!("server history of place {place_id} unreadable: {e}"))
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    recent.extend(s.tracker.list().into_iter().filter(|i| i.state != InstanceState::Exited).filter_map(|i| i.job_id));
+    recent
+}
+
+/// The server a relaunched client of a spreading batch goes to (`instances::rejoin`): the next
+/// one `spread_list` gives for `mode` on a fresh page of `place_id`'s public servers, those the
+/// user's accounts are in or were just in last (`fresh_first`), never `old` (the server it
+/// left, which may be shut down or full by now). None when no server with room is listed or the
+/// list can't be read: the caller then lets Roblox match it.
+pub(crate) async fn respread(s: &App, account_id: i64, place_id: i64, mode: SameServer, old: Option<&str>) -> Option<String> {
+    let order = order_for(mode);
+    let cookie = super::account_cookie(s, account_id)
+        .inspect_err(|e| log::warn!("relaunch: cookie of account {account_id} could not be read: {e}"))
+        .ok()?;
+    let list = server_page(&s.api, account_id, &cookie, place_id, order)
+        .await
+        .inspect_err(|e| log::warn!("relaunch: servers of place {place_id} could not be read: {e}"))
+        .ok()?;
+    pick_respread(list, mode, &recent_servers(s, place_id), old)
+}
+
+/// The order a spreading batch in `mode` reads the server list in.
+fn order_for(mode: SameServer) -> ServerOrder {
+    match mode {
+        SameServer::Closest => ServerOrder::BestLatency,
+        SameServer::MostFull => ServerOrder::OccupancyDesc,
+        SameServer::MostEmpty => ServerOrder::OccupancyAsc,
+        _ => ServerOrder::Recommended,
+    }
+}
+
+/// `respread`'s pick from a page of servers (pure).
+pub fn pick_respread(servers: Vec<GameServer>, mode: SameServer, recent: &HashSet<String>, old: Option<&str>) -> Option<String> {
+    let not_old = |id: &String| old.is_none_or(|o| !o.eq_ignore_ascii_case(id));
+    fresh_first(spread_list(servers, mode), recent).into_iter().find(not_old)
 }
 
 /// One page of the place's servers (Recommended, full ones left out; the fullest first if
@@ -1131,6 +1168,25 @@ mod tests {
         assert_eq!(fresh_first(spread_list(list.clone(), SameServer::MostEmpty), &HashSet::new()), [a.clone(), b.clone(), c.clone()]);
         assert_eq!(spread_list(list.clone(), SameServer::MostFull), [c.clone(), b.clone(), a.clone()]);
         assert_eq!(spread_list(list, SameServer::Closest), [b, a, c], "Closest keeps the list's order");
+    }
+
+    #[test]
+    fn a_relaunch_follows_its_batchs_rule_and_leaves_its_old_server() {
+        let (a, b, c) = (guid(1), guid(2), guid(3));
+        let list = vec![server(&b, 10, 20), server(&a, 2, 20), server(&c, 15, 20)];
+        let none = HashSet::new();
+        // Most empty: the emptiest server, but never the one it left (any case).
+        assert_eq!(pick_respread(list.clone(), SameServer::MostEmpty, &none, None), Some(a.clone()));
+        assert_eq!(pick_respread(list.clone(), SameServer::MostEmpty, &none, Some(&a.to_uppercase())), Some(b.clone()));
+        // Servers the other accounts are in go last, but are still used before Roblox's matching.
+        let busy: HashSet<String> = [b.clone()].into();
+        assert_eq!(pick_respread(list.clone(), SameServer::MostEmpty, &busy, Some(&a)), Some(c.clone()));
+        assert_eq!(pick_respread(vec![server(&b, 10, 20)], SameServer::MostEmpty, &busy, Some(&a)), Some(b.clone()));
+        // Most full: the fullest with a spare seat.
+        assert_eq!(pick_respread(list, SameServer::MostFull, &none, None), Some(c));
+        // Only the old server, or none with room: None, so Roblox matches it.
+        assert_eq!(pick_respread(vec![server(&a, 2, 20)], SameServer::MostEmpty, &none, Some(&a)), None);
+        assert_eq!(pick_respread(vec![server(&b, 19, 20)], SameServer::MostEmpty, &none, None), None);
     }
 
     #[test]

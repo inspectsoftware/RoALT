@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 use super::logwatch::{self, LogFacts};
 use super::metrics::{MEM_STRIKES, mem_strikes, mem_throttled};
 use super::process::{self, ProcInfo};
-use crate::model::{CrashKind, Instance, InstanceState, LaunchInfo, LaunchTarget, Limits, WindowLayout};
+use crate::model::{CrashKind, Instance, InstanceState, LaunchInfo, LaunchTarget, Limits, SameServer, WindowLayout};
 
 /// A client that vanishes this soon after launch without reaching a game may come back under
 /// a new PID (Roblox's updater relaunches it, research M8/M9), or, behind a bootstrapper, may
@@ -319,6 +319,10 @@ struct Entry {
     /// It ended with the "Closed unexpectedly" note: kept as a flag, since a language switch
     /// changes what that note reads while the relaunch waits.
     by_itself: bool,
+    /// The spreading rule (`SameServer::spreads`) of the batch that sent it to its server; a
+    /// rejoin or restart picks its next server by the same rule (`instances::rejoin`) instead of
+    /// going back to the old job id or leaving it to Roblox's matchmaking.
+    spread: Option<SameServer>,
 }
 
 /// Time in a game, counted at each poll and handed out in pieces (`Tracker::take_playtime`).
@@ -395,6 +399,7 @@ impl Entry {
             log_warned: false,
             played: Played::default(),
             by_itself: false,
+            spread: None,
         }
     }
 
@@ -745,6 +750,13 @@ impl Tracker {
     pub fn set_rejoins(&self, id: &str, rejoins: u32) {
         if let Some(e) = self.entries().iter_mut().find(|e| e.inst.id == id) {
             e.inst.rejoins = rejoins;
+        }
+    }
+
+    /// The spreading rule its server was picked by (`Entry::spread`); a relaunch hands it on.
+    pub fn set_spread(&self, id: &str, spread: Option<SameServer>) {
+        if let Some(e) = self.entries().iter_mut().find(|e| e.inst.id == id) {
+            e.spread = spread.filter(|m| m.spreads());
         }
     }
 
@@ -1104,6 +1116,7 @@ impl Tracker {
                         rejoins: i.rejoins + 1,
                         cause,
                         fallback_place,
+                        spread: e.spread,
                     });
                 }
             }
@@ -1630,6 +1643,9 @@ pub struct Rejoin {
     /// True after a server shutdown (288), failed join, or repeat rejoin: a `Server` target falls
     /// back to its `Place` so RoALT doesn't loop on a dead job id.
     pub fallback_place: bool,
+    /// The spreading rule the ended client's server was picked by: the relaunch picks a new
+    /// server by it (`instances::rejoin`), not the old job id nor a random one.
+    pub spread: Option<SameServer>,
 }
 
 /// Why a client is worth launching again, if it is (pure; the settings and the crash breaker
@@ -2869,8 +2885,8 @@ mod tests {
         poll(start + 2_000);
         assert_eq!(state(&t, &kicked).0, Disconnected);
         assert_eq!(state(&t, &closed), (Exited, note("Closed unexpectedly"), 300));
-        let crash = Rejoin { from: closed.clone(), account_id: 1, target: target(), rejoins: 1, cause: CrashKind::Crash, fallback_place: false };
-        let kick = Rejoin { from: kicked.clone(), account_id: 7, target: follow.clone(), rejoins: 2, cause: CrashKind::Disconnect, fallback_place: true };
+        let crash = Rejoin { from: closed.clone(), account_id: 1, target: target(), rejoins: 1, cause: CrashKind::Crash, fallback_place: false, spread: None };
+        let kick = Rejoin { from: kicked.clone(), account_id: 7, target: follow.clone(), rejoins: 2, cause: CrashKind::Disconnect, fallback_place: true, spread: None };
         assert_eq!(t.take_rejoins(), vec![kick, crash]);
         assert!(t.take_rejoins().is_empty());
         // The crash went to the history; the disconnect hasn't ended yet.
@@ -3044,7 +3060,7 @@ mod tests {
         t.set_rejoins(&id, 5);
         append(&log, &["[FLog::Network] Sending disconnect with reason: 267".into()]);
         poll(start + 2_000);
-        assert_eq!(t.take_rejoins(), vec![Rejoin { from: id.clone(), account_id: 1, target: target(), rejoins: 6, cause: CrashKind::Disconnect, fallback_place: true }]);
+        assert_eq!(t.take_rejoins(), vec![Rejoin { from: id.clone(), account_id: 1, target: target(), rejoins: 6, cause: CrashKind::Disconnect, fallback_place: true, spread: None }]);
         assert!(t.still_wants_rejoin(&id));
 
         // Closed by the user during the launch delay: no longer wanted at once, then ended as

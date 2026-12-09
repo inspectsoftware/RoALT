@@ -574,8 +574,12 @@ async fn check_one(app: &AppHandle, s: &App, id: i64) -> Result<Checked> {
     let now = now_ms();
     let before = s.db.account(id).ok();
     let was = before.as_ref().map(|a| a.status);
+    let banned = before.as_ref().is_some_and(|a| a.standing == Standing::Banned);
     let stored = match s.api.authenticated_user(id, &cookie).await {
         Ok((u, _)) if u.id == user_id => {
+            if was == Some(AccountStatus::Challenged) {
+                account_unlocked(app, id);
+            }
             let r = s.db.set_status(id, AccountStatus::Valid, now, Some(&u.name), Some(&u.display_name));
             if r.is_ok() {
                 update_standing(app, s, id, &cookie, before.map_or(Standing::Unknown, |a| a.standing)).await;
@@ -586,7 +590,7 @@ async fn check_one(app: &AppHandle, s: &App, id: i64) -> Result<Checked> {
         Err(AppError::CookieInvalid | AppError::BoundSessionRequired) => {
             s.db.set_status(id, AccountStatus::Invalid, now, None, None)
         }
-        Err(AppError::Challenge) => s.db.set_status(id, AccountStatus::Challenged, now, None, None),
+        Err(AppError::Challenge) if !banned => s.db.set_status(id, AccountStatus::Challenged, now, None, None),
         Err(e) => {
             log::warn!("could not validate account {id}: {e}");
             return Ok(Checked::Failed(e));
@@ -746,19 +750,39 @@ fn reveal_prompt() -> String {
 }
 
 pub(crate) fn record_cookie_error(app: &AppHandle, s: &App, id: i64, e: &AppError) -> Result<bool> {
+    let before = s.db.account(id).ok();
     let status = match e {
         AppError::CookieInvalid | AppError::BoundSessionRequired => AccountStatus::Invalid,
+        AppError::Challenge if before.as_ref().is_some_and(|a| a.standing == Standing::Banned) => return Ok(false),
         AppError::Challenge => AccountStatus::Challenged,
         _ => return Ok(false),
     };
     log::info!("account {id} marked {status:?}: {e}");
-    let news = s.db.account(id).is_ok_and(|a| a.status != status);
+    let news = before.is_some_and(|a| a.status != status);
     s.db.set_status(id, status, now_ms(), None, None)?;
     accounts_changed(app);
     if news {
         record_sign_in(app, id, status);
     }
     Ok(true)
+}
+
+fn account_unlocked(app: &AppHandle, id: i64) {
+    crate::instances::rejoin::unlocked(id);
+    crate::activity::record(app, Some(id), None, ActivityKind::Unlocked, None);
+}
+
+pub(crate) fn client_sign_in(app: &AppHandle, s: &App, id: i64, passed: bool) {
+    let (from, to) = if passed { (AccountStatus::Challenged, AccountStatus::Valid) } else { (AccountStatus::Valid, AccountStatus::Challenged) };
+    match s.db.account(id) {
+        Ok(a) if a.status == from && a.standing != Standing::Banned => {}
+        _ => return,
+    }
+    log::info!("account {id} marked {to:?}: its client {}", if passed { "reached a game" } else { "got a human check" });
+    match s.db.set_status(id, to, now_ms(), None, None) {
+        Ok(()) => accounts_changed(app),
+        Err(e) => log::warn!("could not mark account {id} {to:?}: {e}"),
+    }
 }
 
 fn record_sign_in(app: &AppHandle, id: i64, status: AccountStatus) {
@@ -1232,16 +1256,19 @@ mod befriend_tests {
 pub(crate) fn keep_session_cookie(app: &AppHandle, id: i64, user_id: i64, last: Secret) {
     tauri::async_runtime::block_on(async move {
         let s = app.state::<App>();
-        match s.db.account(id) {
-            Ok(a) if a.user_id == user_id => {}
+        let was = match s.db.account(id) {
+            Ok(a) if a.user_id == user_id => a.status,
             Ok(_) | Err(AppError::NotFound) => return,
             Err(e) => {
                 log::debug!("Browse for account {id}: could not read the account: {e}");
                 return;
             }
-        }
+        };
         match s.api.authenticated_user(0, &last).await {
             Ok((u, rotated)) if u.id == user_id => {
+                if was == AccountStatus::Challenged {
+                    account_unlocked(app, id);
+                }
                 s.store_rotated(id, rotated.unwrap_or(last));
                 if let Err(e) = s.db.set_status(id, AccountStatus::Valid, now_ms(), Some(&u.name), Some(&u.display_name)) {
                     log::warn!("could not mark account {id} valid after Browse: {e}");
@@ -1296,6 +1323,11 @@ pub fn open_link(app: &AppHandle, args: impl IntoIterator<Item = String>) -> boo
 }
 
 #[tauri::command]
+pub fn mcp_exe() -> Result<String> {
+    std::env::current_exe().map(|p| p.display().to_string()).map_err(|e| AppError::Internal(e.to_string()))
+}
+
+#[tauri::command]
 pub fn take_pending_link() -> Option<LaunchTarget> {
     PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
@@ -1315,7 +1347,7 @@ pub async fn user_lookup(s: State<'_, App>, name: String) -> Result<UserRef> {
 pub async fn launch(app: AppHandle, s: State<'_, App>, account_id: i64, target: LaunchTarget, fps_cap: Option<u32>) -> Result<LaunchInfo> {
     let fps_cap = launch_fps(fps_cap)?;
     let _single = s.bulk.begin_single_launch()?;
-    Ok(launch_tracked(&app, &s, account_id, target, None, fps_cap, true).await?.0)
+    Ok(launch_tracked(&app, &s, account_id, target, None, fps_cap, true, None).await?.0)
 }
 
 pub(crate) fn track(s: &App, info: &LaunchInfo, target: LaunchTarget, played: bool) -> Instance {
@@ -1331,6 +1363,7 @@ pub(crate) fn installing() -> String {
     tr!("Roblox is being installed. Launch again once it is done.")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch_tracked(
     app: &AppHandle,
     s: &App,
@@ -1339,6 +1372,7 @@ pub(crate) async fn launch_tracked(
     delay_ms: Option<u32>,
     fps_cap: Option<u32>,
     hold: bool,
+    ramp: Option<&crate::instances::tuner::RampLaunch>,
 ) -> Result<(LaunchInfo, Instance)> {
     let kills = s.bulk.kills();
     let killed = || AppError::Invalid(tr!("Launch cancelled by Stop all."));
@@ -1350,6 +1384,9 @@ pub(crate) async fn launch_tracked(
     };
     if let Some(why) = crate::network::blocked(s) {
         return Err(AppError::Wait(why));
+    }
+    if s.bulk.measuring() && ramp.is_none() {
+        s.tuner.outside_launch();
     }
     let _busy = s.bulk.begin_launch();
     if s.update.installing() {
@@ -1378,7 +1415,7 @@ pub(crate) async fn launch_tracked(
     close_idle_tray_copies(s).await;
     retake_multi(s, &v);
     let launching = s.multi.launching(v.multi_instance && v.protect_shared_login);
-    let info = match crate::launcher::launch(s, account_id, &target, fps_cap).await {
+    let info = match crate::launcher::launch(s, account_id, &target, fps_cap, ramp.and_then(|r| r.pick())).await {
         Ok(info) => info,
         Err(e) => {
             log::warn!("launch failed for account {account_id}: {e}");
@@ -1413,7 +1450,7 @@ pub(crate) async fn launch_tracked(
     Ok((info, instance))
 }
 
-fn no_room(s: &App, account_id: i64) -> Option<String> {
+pub(crate) fn no_room(s: &App, account_id: i64) -> Option<String> {
     let p = crate::instances::metrics::pressure()?;
     let private: Vec<f64> = tokio::task::block_in_place(|| s.metrics.sample(&s.tracker.clients())).iter().map(|c| c.private_mb).collect();
     let cost = crate::performance::client_cost(&private);
@@ -2437,7 +2474,7 @@ pub async fn instance_move(
         return Err(AppError::Invalid(tr!("Launch cancelled by Stop all.")));
     }
     log::info!("moving account {} from instance {id}", inst.account_id);
-    Ok(launch_tracked(&app, &s, inst.account_id, target, None, fps_cap.or(inst.fps_cap), false).await?.0)
+    Ok(launch_tracked(&app, &s, inst.account_id, target, None, fps_cap.or(inst.fps_cap), false, None).await?.0)
 }
 
 async fn hop_target(s: &App, inst: &Instance, target: LaunchTarget) -> Result<LaunchTarget> {
@@ -2580,7 +2617,7 @@ pub async fn instance_set_limits(app: AppHandle, s: State<'_, App>, id: String, 
             Default::default()
         });
         let held = s.tracker.throttle(v.mem_throttle.mb).0;
-        let plan = crate::instances::limits::plan_now(&s, &v, &s.tracker.clients(), &held);
+        let plan = crate::instances::limits::plan_now(&s, &v, &s.tracker.clients(), &held).0;
         match plan.into_iter().find(|c| c.0 == id) {
             Some((_, pid, t0, l)) => s.limiter.apply(&id, pid, t0, l).map_err(|e| (id, e)),
             None => Ok(()),
@@ -2617,7 +2654,7 @@ pub async fn instances_apply_limits(app: AppHandle, s: State<'_, App>, limits: L
         let s = app2.state::<App>();
         let v = s.db.settings().unwrap_or_default();
         let held = s.tracker.throttle(v.mem_throttle.mb).0;
-        let plan = crate::instances::limits::plan_now(&s, &v, &s.tracker.clients(), &held);
+        let plan = crate::instances::limits::plan_now(&s, &v, &s.tracker.clients(), &held).0;
         for (id, pid, t0, l) in plan {
             if let Err(e) = s.limiter.apply(&id, pid, t0, l) {
                 log::warn!("bulk limits: could not apply to {id}: {e}");
@@ -2912,7 +2949,15 @@ pub fn close_layout_previews(app: &AppHandle) {
 pub async fn instances_metrics(app: AppHandle) -> Result<Vec<ClientMetrics>> {
     blocking(move || {
         let s = app.state::<App>();
-        s.metrics.sample(&s.tracker.clients())
+        let mut out = s.metrics.sample(&s.tracker.clients());
+        if out.iter().any(|m| m.fps.is_none()) {
+            let now = now_ms();
+            let seen = s.tracker.seen(now);
+            for m in out.iter_mut().filter(|m| m.fps.is_none()) {
+                m.frame_why = seen.iter().find(|c| c.id == m.instance_id).and_then(|c| crate::instances::tuner::client_why(c.pid, c.hung, c.loads, c.in_game_at, now));
+            }
+        }
+        out
     }).await
 }
 
@@ -2943,6 +2988,17 @@ pub async fn bandwidth_apply(s: State<'_, App>, kbps: u32) -> Result<BandwidthSt
     }
     s.db.cache_put(QOS_KEY, "", crate::instances::qos::boot_ms(now_ms()))?;
     bandwidth(&s)
+}
+
+#[tauri::command]
+pub fn frame_timing_status() -> FrameTiming {
+    crate::instances::frames::status()
+}
+
+#[tauri::command]
+pub async fn frame_timing_allow() -> Result<FrameTiming> {
+    blocking(crate::instances::frames::allow).await??;
+    Ok(crate::instances::frames::status())
 }
 
 #[tauri::command]
@@ -3072,8 +3128,11 @@ fn follow_outside(app: &AppHandle, s: &App) {
             via_bootstrapper: false,
             warning: None,
             fps_cap: None,
+            fps_in_force: None,
+            fps_source: Default::default(),
             pid_start: Some(p.start_time),
             universe_id: None,
+            gpu: crate::instances::process::exe_path(p.pid).as_deref().and_then(crate::mods::lanes::of),
         };
         let inst = track(s, &info, LaunchTarget::Place { place_id, launch_data: None }, true);
         s.tracker.bind_log(&inst.id, log, offset, facts);
@@ -4025,7 +4084,7 @@ pub fn performance_parse(s: State<'_, App>, text: String) -> Result<crate::perfo
 #[tauri::command(async)]
 pub fn game_rules(s: State<'_, App>) -> Result<Vec<GameRule>> {
     let mut rules: Vec<_> = s.db.game_rules()?.into_values().collect();
-    rules.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    rules.sort_by_key(|a| a.name.to_lowercase());
     Ok(rules)
 }
 
@@ -4062,6 +4121,10 @@ pub async fn performance_benchmark(app: AppHandle, target: Option<u32>, preset: 
     use std::sync::atomic::Ordering;
     if BENCHING.swap(true, Ordering::SeqCst) {
         return Err(AppError::Invalid(tr!("A measurement is already running.")));
+    }
+    if app.state::<App>().bulk.measuring() {
+        BENCHING.store(false, Ordering::SeqCst);
+        return Err(AppError::Invalid(crate::launcher::bulk::measuring()));
     }
     let r = blocking(move || benchmark(&app.state::<App>(), target, preset)).await;
     BENCHING.store(false, Ordering::SeqCst);
@@ -4151,6 +4214,11 @@ pub fn performance_insights(s: State<'_, App>) -> Result<Vec<crate::performance:
 }
 
 #[tauri::command(async)]
+pub fn gpu_adapters() -> Vec<crate::model::GpuAdapter> {
+    crate::instances::gpu::pair().map(|p| p.to_vec()).unwrap_or_default()
+}
+
+#[tauri::command(async)]
 pub fn insight_dismiss(s: State<'_, App>, key: String) -> Result<()> {
     if key.is_empty() || key.len() > 64 {
         return Err(AppError::Internal("bad insight key".into()));
@@ -4172,7 +4240,7 @@ pub async fn performance_specs(app: AppHandle) -> Result<crate::performance::Spe
         let other_mb = (system.mem_used_mb - all.iter().map(|m| m.memory_mb).sum::<f64>()).max(0.0);
         let other_cores = system.cpu_pct.map_or(0.0, |c| (c - all.iter().filter_map(|m| m.cpu_pct).sum::<f64>()).max(0.0)) * f64::from(threads) / 100.0;
         let (gpu, vram_mb) = crate::instances::gpu::adapter().map_or((None, 0.0), |(name, mb)| (Some(name), mb));
-        let (rooms, measured) = crate::performance::spec_rooms(system.mem_total_mb, other_mb, threads, other_cores, &measured_rooms(&s));
+        let (rooms, source) = crate::performance::spec_rooms(system.mem_total_mb, other_mb, threads, other_cores, &s.tuner.preset_costs(&s), &measured_rooms(&s));
         Ok(crate::performance::Specs {
             cpu: cpu.trim().to_owned(),
             threads,
@@ -4181,7 +4249,7 @@ pub async fn performance_specs(app: AppHandle) -> Result<crate::performance::Spe
             gpu,
             vram_mb,
             rooms,
-            measured,
+            source,
         })
     })
     .await?
@@ -4232,6 +4300,9 @@ pub(crate) fn apply_performance(v: &mut Settings, patch: &SettingsPatch) -> Resu
     if let Some(a) = patch.auto_spread { v.auto_spread = a }
     if let Some(f) = patch.fair_cap { v.fair_cap = f }
     if let Some(x) = patch.load_shield { v.load_shield = x }
+    if let Some(x) = patch.tuner { v.tuner = x }
+    if let Some(x) = patch.frame_timing { v.frame_timing = x }
+    if let Some(x) = patch.gpu { v.gpu = x }
     if let Some(a) = patch.adaptive {
         check_limits(&a.background)?;
         v.adaptive = a;
@@ -4411,6 +4482,7 @@ pub(crate) fn set_settings(app: &AppHandle, s: &App, patch: SettingsPatch) -> Re
     if let Some(o) = patch.show_sponsor { v.show_sponsor = o }
     if let Some(o) = patch.sign_in_watch { v.sign_in_watch = o }
     if let Some(o) = patch.refresh_sessions { v.refresh_sessions = o }
+    if let Some(o) = patch.mcp_access { v.mcp_access = o }
     for (hours, to) in [(patch.restart_every_h, &mut v.restart_every_h), (patch.close_after_h, &mut v.close_after_h)] {
         if let Some(h) = hours {
             if h > 7 * 24 {
@@ -4521,6 +4593,96 @@ pub fn remote_pair_cancel(app: AppHandle) {
 #[tauri::command(async)]
 pub fn remote_pair_approve(app: AppHandle, viewer_id: String, approve: bool, role: Option<RemoteRole>, sas: Option<String>) -> Result<()> {
     crate::remote::pair_approve(&app, &viewer_id, approve, role.unwrap_or(RemoteRole::Readonly), sas.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn tuner_status(s: State<'_, App>) -> Result<crate::instances::tuner::TunerStatus> {
+    let load = crate::instances::tuner::load(&s.metrics, s.tuner.mode() != crate::model::TunerMode::Off);
+    Ok(s.tuner.status(crate::instances::frames::status(), load))
+}
+
+#[tauri::command(async)]
+pub fn tuner_log(s: State<'_, App>, before_id: Option<i64>, limit: u32) -> Result<Vec<crate::instances::tuner::TunerDecision>> {
+    let rows = s.db.tuner_events(before_id, limit.clamp(1, 200))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, detail)| serde_json::from_str::<crate::instances::tuner::TunerDecision>(&detail).ok().map(|d| crate::instances::tuner::TunerDecision { id, ..d }))
+        .collect())
+}
+
+#[tauri::command]
+pub fn tuner_forget(app: AppHandle, s: State<'_, App>) -> Result<()> {
+    s.tuner.forget(&s.db, now_ms())?;
+    let _ = app.emit("tuner://changed", ());
+    let _ = app.emit("tuner://costs", ());
+    Ok(())
+}
+
+const CHECK_LONGEST: Duration = Duration::from_secs(90);
+const CHECK_STOPS: Duration = Duration::from_secs(5);
+
+/// Runs a Quick check and returns when it ends; every user launch and benchmark is refused meanwhile.
+#[tauri::command]
+pub async fn tuner_check(app: AppHandle, s: State<'_, App>) -> Result<()> {
+    if BENCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::Invalid(tr!("A measurement is already running.")));
+    }
+    let _measuring = s.bulk.begin_measuring()?;
+    s.tuner.ask_check().map_err(AppError::Invalid)?;
+    let _ = app.emit("tuner://changed", ());
+    let until = Instant::now() + CHECK_LONGEST;
+    while s.tuner.running() && Instant::now() < until + CHECK_STOPS {
+        if Instant::now() > until {
+            s.tuner.stop();
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Ok(())
+}
+
+/// Starts Find my limit and returns once it is under way; the run then ends on its own or on Stop.
+#[tauri::command]
+pub async fn tuner_ramp_start(app: AppHandle, plan: crate::instances::tuner::RampPlan) -> Result<()> {
+    if BENCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::Invalid(tr!("A measurement is already running.")));
+    }
+    let (started, begun) = tokio::sync::oneshot::channel();
+    tauri::async_runtime::spawn(crate::instances::tuner::ramp(app, plan, started));
+    begun.await.unwrap_or_else(|_| Err(AppError::Invalid(tr!("Find my limit could not start."))))
+}
+
+#[tauri::command]
+pub fn tuner_stop(s: State<'_, App>) {
+    s.tuner.stop();
+}
+
+/// Puts a suggestion's pick to use for new alts in its game, or hides it for 24 hours.
+#[tauri::command]
+pub async fn tuner_suggestion(app: AppHandle, s: State<'_, App>, id: String, choice: crate::instances::tuner::SuggestionChoice) -> Result<()> {
+    let gone = || AppError::Invalid(tr!("This suggestion is no longer there."));
+    let g = s.tuner.suggestion(&id).ok_or_else(gone)?;
+    match choice {
+        crate::instances::tuner::SuggestionChoice::Dismiss => s.tuner.dismiss(&s, &id, now_ms()),
+        crate::instances::tuner::SuggestionChoice::UseNew => {
+            let universe = match g.universe_id {
+                Some(u) => u,
+                None => crate::launcher::universe_of(&s.api, g.place_id).await?.ok_or_else(|| AppError::Invalid(tr!("Roblox doesn't know this game, so the pick can't be kept.")))?,
+            };
+            let d = s.tuner.use_pick(&s, &g, universe, now_ms())?;
+            crate::instances::tuner::keep(&s.db, &d);
+        }
+    }
+    let _ = app.emit("tuner://changed", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn tuner_pick_remove(app: AppHandle, s: State<'_, App>, universe_id: i64) -> Result<()> {
+    if !s.tuner.remove_pick(&s, universe_id) {
+        return Err(AppError::Invalid(tr!("This game has no Tuner pick.")));
+    }
+    let _ = app.emit("tuner://changed", ());
+    Ok(())
 }
 
 #[tauri::command(async)]

@@ -92,6 +92,8 @@ function Root() {
       events.onRobloxClient((c) => qc.setQueryData(qk.client, c)),
       events.onNetwork((n) => qc.setQueryData(qk.network, n)),
       events.onRemoteChanged(() => void qc.invalidateQueries({ queryKey: qk.remote })),
+      events.onTunerChanged(() => void qc.invalidateQueries({ queryKey: qk.tuner })),
+      events.onTunerCosts(() => void qc.invalidateQueries({ queryKey: ["specs"] })),
       events.onAppUpdate((u) => qc.setQueryData(qk.appUpdate, u)),
       events.onSettingsChanged(() => void qc.invalidateQueries({ queryKey: qk.settings })),
       events.onCloseAt(() => void qc.invalidateQueries({ queryKey: qk.closeAt })),

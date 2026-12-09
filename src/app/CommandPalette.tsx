@@ -45,7 +45,7 @@ export default function CommandPalette({ accounts, onClose, onView, onPickFavour
   onLock?: () => void;
 }) {
   const qc = useQueryClient();
-  const { s, vault, background } = useCtx();
+  const ctx = useCtx();
   const tools = useWindowTools();
   const favourites = useFavourites().data ?? [];
   const running = (useInstances().data ?? []).filter(isRunning);
@@ -57,8 +57,8 @@ export default function CommandPalette({ accounts, onClose, onView, onPickFavour
 
   const words = q.trim();
   const settings = useMemo(
-    () => (words ? search(words, { s, vault, background }).flatMap((g) => g.hits.map(({ row }): Item => ({ id: `setting:${row.id}`, kind: "setting", label: t(row.label), words, run: () => jumpTo(row.id) }))) : []),
-    [words, s, vault, background],
+    () => (words ? search(words, ctx).flatMap((g) => g.hits.map(({ row }): Item => ({ id: `setting:${row.id}`, kind: "setting", label: t(row.label), words, run: () => jumpTo(row.id) }))) : []),
+    [words, ctx],
   );
   const places = recentPlaces(playtime, RECENT);
   const views = Object.keys(VIEW_NAME) as View[];

@@ -72,7 +72,7 @@ function LimitsBody({ inst, alsoIds }: { inst: Instance; alsoIds: string[] }) {
   };
   return (
     <div className="flex flex-col gap-4 px-[22px] pb-5">
-      {inst.throttled && <p role="status" className="alert">{t("launch.running.throttled")}</p>}
+      {inst.throttled && inst.appliedLimits.cpuCap !== null && <p role="status" className="alert">{t("launch.running.throttled")}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span>{t("launch.limits.cpu")}</span>
         <Segmented

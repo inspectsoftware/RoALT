@@ -105,6 +105,10 @@ fn error_classification() {
     assert!(matches!(classify(StatusCode::FORBIDDEN, &none, &csrf), AppError::Roblox(m) if m == "HTTP 403"));
     let challenge = headers(&[("rblx-challenge-id", "abc"), ("rblx-challenge-type", "captcha")]);
     assert!(matches!(classify(StatusCode::FORBIDDEN, &challenge, b"{}"), AppError::Challenge));
+    let locked = br#"{"errors":[{"code":0,"message":"User is moderated"}]}"#;
+    assert_eq!(error_message(locked).as_deref(), Some("User is moderated"));
+    assert!(matches!(classify(StatusCode::FORBIDDEN, &none, locked), AppError::Challenge));
+    assert!(matches!(classify(StatusCode::UNAUTHORIZED, &none, locked), AppError::CookieInvalid));
 
     let gone = fixture_body("acctinfo-presence-last-online-nocookie.json");
     assert!(matches!(classify(StatusCode::NOT_FOUND, &none, &gone), AppError::Roblox(m) if m == "HTTP 404"));

@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::App;
 use crate::error::{AppError, Result};
+use crate::instances::tuner::RampEnd;
 use crate::instances::{StatusCounts, Transition, hung, unexpected};
 use crate::model::{AccountSummary, BulkProgress, BulkStage, CrashKind, DiscordEvents, DiscordStatus, InstanceState, PingLevel, Standing};
 use crate::vault::Secret;
@@ -107,6 +108,14 @@ pub enum Event {
     FleetUpdated { version: Option<String>, started: usize, total: usize },
     MultiBroken { version: String },
     VaultFailures { count: u32 },
+    MainChoppy { name: String, low: u32, usual: u32, cause: Choppy },
+    TunerDone { n: u8, end: RampEnd },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choppy {
+    Alts,
+    NotAlts,
 }
 
 impl Event {
@@ -127,13 +136,14 @@ impl Event {
             Self::Status { .. } => v.status_every_min > 0,
             Self::Report { .. } => !v.report_at.is_empty(),
             Self::VaultFailures { .. } => v.vault,
+            Self::MainChoppy { .. } | Self::TunerDone { .. } => v.tuner,
         }
     }
 
     pub(crate) fn severity(&self) -> u8 {
         match self {
             Self::Crash { .. } | Self::Breaker { .. } | Self::GaveUp { .. } | Self::AfkBlocked | Self::Outage { .. } | Self::MultiBroken { .. } | Self::VaultFailures { .. } => 2,
-            Self::Hang { .. } | Self::Disconnect { .. } | Self::SignIn { .. } | Self::PcMemory { .. } | Self::PcGpu { .. } | Self::Woke { .. } => 1,
+            Self::Hang { .. } | Self::Disconnect { .. } | Self::SignIn { .. } | Self::PcMemory { .. } | Self::PcGpu { .. } | Self::Woke { .. } | Self::MainChoppy { .. } => 1,
             Self::BatchDone { failed, .. } if *failed > 0 => 1,
             Self::Report { needs_you: true, .. } => 1,
             Self::FleetUpdated { version: None, .. } => 1,
@@ -221,6 +231,15 @@ impl Event {
                 tr!("Roblox {version} closed a client when another one started: multi-instance may not work on this build.", version = version)
             ),
             Self::VaultFailures { count } => format!("🔐 {}", vault_failures(*count)),
+            Self::MainChoppy { name, low, usual, cause: Choppy::Alts } => format!(
+                "📉 {}",
+                tr!("**{name}** (MAIN) runs choppy: 1% low {fps} FPS, usually {usual}. The alts are already held back as far as they go.", name = name, fps = low, usual = usual)
+            ),
+            Self::MainChoppy { name, low, usual, cause: Choppy::NotAlts } => format!(
+                "📉 {}",
+                tr!("**{name}** (MAIN) runs choppy: 1% low {fps} FPS, usually {usual}. Holding the alts back didn't help, so the game or this PC is the cause.", name = name, fps = low, usual = usual)
+            ),
+            Self::TunerDone { n, end } => format!("🧪 {}", tuner_done(*n, *end)),
             Self::Report { lines, .. } => lines.join("
 "),
             Self::BatchDone { total, in_game, done, failed } => {
@@ -552,6 +571,18 @@ pub fn notify(app: &AppHandle, event: Event) -> bool {
     true
 }
 
+fn tuner_done(n: u8, end: RampEnd) -> String {
+    let after = match end {
+        RampEnd::Smooth => tr!("One more made MAIN choppy."),
+        RampEnd::Ram => tr!("One more would fill this PC's memory."),
+        RampEnd::Cpu => tr!("One more would max out the CPU."),
+        RampEnd::Gpu => tr!("One more would max out the graphics card."),
+        RampEnd::AllFit => tr!("Every account it was given fit."),
+        _ => return tr!("Find my limit stopped early. Alts that ran with MAIN smooth: {n}.", n = n),
+    };
+    format!("{} {after}", tr!("Find my limit is done. Alts that ran with MAIN smooth: {n}.", n = n))
+}
+
 pub(crate) fn vault_failures(count: u32) -> String {
     tr!("Wrong master password or recovery code tries before this unlock: {n}.", n = count)
 }
@@ -568,7 +599,11 @@ pub fn reason_words(reason: &str) -> String {
 }
 
 pub(crate) fn named(app: &AppHandle, account_id: i64) -> Option<String> {
-    let a = app.state::<App>().db.effective(account_id).inspect_err(|e| log::debug!("discord: account {account_id} unreadable: {e}")).ok();
+    named_in(&app.state::<App>(), account_id)
+}
+
+pub(crate) fn named_in(s: &App, account_id: i64) -> Option<String> {
+    let a = s.db.effective(account_id).inspect_err(|e| log::debug!("discord: account {account_id} unreadable: {e}")).ok();
     (!a.as_ref().is_some_and(|a| a.discord_muted)).then(|| name_of(a.as_ref(), account_id))
 }
 
@@ -659,6 +694,9 @@ const PC_GPU_PCT: f64 = 95.0;
 const PC_GPU_FOR: Duration = Duration::from_secs(5 * 60);
 const PC_EVERY: Duration = Duration::from_secs(10);
 
+const CHOPPY_FOR: Duration = Duration::from_secs(60);
+const CHOPPY_EVERY: Duration = Duration::from_secs(30 * 60);
+
 #[derive(Default)]
 pub struct Sustained {
     since: Option<Instant>,
@@ -675,6 +713,28 @@ impl Sustained {
         let tell = !self.told && now.duration_since(since) >= hold;
         self.told |= tell;
         tell
+    }
+}
+
+/// Tells that MAIN runs choppy at most once every 30 minutes: after a minute of `held_all` (every alt held back as far as it goes and MAIN still choppy), or at once on `not_alts`.
+#[derive(Default)]
+pub struct ChoppyGate {
+    lasting: Sustained,
+    told: Option<Instant>,
+}
+
+impl ChoppyGate {
+    pub fn step(&mut self, held_all: bool, not_alts: bool, now: Instant) -> Option<Choppy> {
+        let cause = match (self.lasting.step(held_all, now, CHOPPY_FOR), not_alts) {
+            (_, true) => Choppy::NotAlts,
+            (true, false) => Choppy::Alts,
+            (false, false) => return None,
+        };
+        let due = self.told.is_none_or(|t| now.saturating_duration_since(t) >= CHOPPY_EVERY);
+        due.then(|| {
+            self.told = Some(now);
+            cause
+        })
     }
 }
 
@@ -965,6 +1025,45 @@ mod tests {
         assert_eq!(Event::Restart { name: "A".into(), cause: CrashKind::Timed }.line(), "⏱️ **A**: restarted on its timer.");
         let v = DiscordEvents::default();
         assert!(!Event::PcGpu { pct: 99, clients: 1 }.wanted(&v), "opt-in");
+    }
+
+    #[test]
+    fn a_choppy_main_is_told_after_a_minute_and_at_most_every_half_hour() {
+        let (mut g, t0) = (ChoppyGate::default(), Instant::now());
+        let at = |secs| t0 + Duration::from_secs(secs);
+        assert_eq!(g.step(true, false, at(0)), None);
+        assert_eq!(g.step(true, false, at(59)), None, "not for a minute yet");
+        assert_eq!(g.step(true, false, at(60)), Some(Choppy::Alts));
+        assert_eq!(g.step(true, false, at(200)), None, "told once while it lasts");
+        assert_eq!(g.step(false, true, at(300)), None, "half an hour between alerts");
+        assert_eq!(g.step(false, false, at(400)), None);
+        assert_eq!(g.step(true, false, at(500)), None);
+        assert_eq!(g.step(true, false, at(560)), None, "lasted again, but too soon");
+        assert_eq!(g.step(false, true, at(60 + 1800)), Some(Choppy::NotAlts), "NotAlts is told at once");
+        assert_eq!(g.step(false, true, at(60 + 3599)), None);
+        let mut g = ChoppyGate::default();
+        assert_eq!(g.step(true, false, at(0)), None);
+        assert_eq!(g.step(false, false, at(30)), None);
+        assert_eq!(g.step(true, false, at(31)), None);
+        assert_eq!(g.step(true, false, at(90)), None, "counts from when it began again");
+        assert_eq!(g.step(true, false, at(91)), Some(Choppy::Alts));
+    }
+
+    #[test]
+    fn tuner_alerts_are_opt_in_and_say_what_happened() {
+        let mut v = DiscordEvents::default();
+        let choppy = Event::MainChoppy { name: "Nova".into(), low: 31, usual: 60, cause: Choppy::Alts };
+        let done = Event::TunerDone { n: 4, end: RampEnd::Ram };
+        assert!(!choppy.wanted(&v) && !done.wanted(&v), "off by default");
+        v.tuner = true;
+        assert!(choppy.wanted(&v) && done.wanted(&v));
+        assert_eq!((choppy.severity(), done.severity()), (1, 0));
+        assert_eq!(choppy.line(), "📉 **Nova** (MAIN) runs choppy: 1% low 31 FPS, usually 60. The alts are already held back as far as they go.");
+        let not_alts = Event::MainChoppy { name: "Nova".into(), low: 31, usual: 60, cause: Choppy::NotAlts };
+        assert_eq!(not_alts.line(), "📉 **Nova** (MAIN) runs choppy: 1% low 31 FPS, usually 60. Holding the alts back didn't help, so the game or this PC is the cause.");
+        assert_eq!(done.line(), "🧪 Find my limit is done. Alts that ran with MAIN smooth: 4. One more would fill this PC's memory.");
+        assert_eq!(Event::TunerDone { n: 6, end: RampEnd::AllFit }.line(), "🧪 Find my limit is done. Alts that ran with MAIN smooth: 6. Every account it was given fit.");
+        assert_eq!(Event::TunerDone { n: 2, end: RampEnd::NoJoin }.line(), "🧪 Find my limit stopped early. Alts that ran with MAIN smooth: 2.");
     }
 
     #[test]

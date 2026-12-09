@@ -15,7 +15,7 @@ let drawRest: (() => void) | null = null;
 function snapshot(): Ctx | null {
   const s = queryClient.getQueryData<Settings>(qk.settings);
   const vault = queryClient.getQueryData<VaultStatus>(qk.vault);
-  return s && vault ? { s, vault, background: !!queryClient.getQueryData<{ url: string | null }>(qk.background)?.url } : null;
+  return s && vault ? { s, vault, background: !!queryClient.getQueryData<{ url: string | null }>(qk.background)?.url, gpus: !!queryClient.getQueryData<unknown[]>(qk.gpuAdapters)?.length } : null;
 }
 
 export function requestJump(id: string) {

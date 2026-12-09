@@ -1,7 +1,7 @@
 {
   "name": "roalt",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -21,6 +21,7 @@
     "test:undo": "node --experimental-strip-types scripts/test-undo.mjs",
     "test:suggest": "node --experimental-strip-types scripts/test-suggest.mjs",
     "test:risk": "node --experimental-strip-types scripts/test-risk.mjs",
+    "test:tuner": "node --experimental-strip-types scripts/test-tuner.mjs",
     "tauri": "tauri",
     "bindings": "cargo test --manifest-path src-tauri/Cargo.toml export_bindings"
   },

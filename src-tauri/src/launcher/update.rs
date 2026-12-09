@@ -152,7 +152,7 @@ pub async fn restart_fleet(app: AppHandle) {
         if s.bulk.kills() != kills {
             break;
         }
-        match crate::commands::launch_tracked(&app, &s, *account_id, target.clone(), None, *fps_cap, false).await {
+        match crate::commands::launch_tracked(&app, &s, *account_id, target.clone(), None, *fps_cap, false, None).await {
             Ok(_) => started += 1,
             Err(e) => log::warn!("fleet restart: account {account_id} not started: {e}"),
         }

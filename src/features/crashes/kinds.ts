@@ -29,6 +29,9 @@ export const ACTIVITY_KINDS: Record<ActivityKind, Key> = {
   recovered: "activity.kind.recovered",
   woke: "activity.kind.woke",
   fleetUpdated: "activity.kind.fleetUpdated",
+  tuned: "activity.kind.tuned",
+  agent: "activity.kind.agent",
+  unlocked: "activity.kind.unlocked",
 };
 
 const VERDICTS: Record<string, Key> = {

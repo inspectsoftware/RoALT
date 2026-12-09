@@ -43,9 +43,13 @@ pub enum Plan {
     Press(Vec<String>),
 }
 
-pub fn plan(clients: &[AfkClient], now: i64, interval_min: u32, idle_ms: u32) -> Plan {
+pub fn due_at(since: i64, interval_min: u32) -> i64 {
     let every = i64::from(interval_min) * 60_000;
-    let due: Vec<String> = clients.iter().filter(|c| now - c.since >= every).map(|c| c.id.clone()).collect();
+    since + every - since.rem_euclid(every / 5 + 1)
+}
+
+pub fn plan(clients: &[AfkClient], now: i64, interval_min: u32, idle_ms: u32) -> Plan {
+    let due: Vec<String> = clients.iter().filter(|c| now >= due_at(c.since, interval_min)).map(|c| c.id.clone()).collect();
     if due.is_empty() {
         Plan::Wait
     } else if idle_ms < IDLE_MS {
@@ -169,6 +173,20 @@ pub(crate) fn idle_ms() -> u32 {
 static OURS: AtomicU32 = AtomicU32::new(0);
 static USER_AT: AtomicU32 = AtomicU32::new(0);
 
+pub(crate) fn note_user() {
+    if let Some(t) = last_input()
+        && t != OURS.load(Ordering::Relaxed)
+    {
+        USER_AT.store(t, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn mark_ours() {
+    if let Some(t) = last_input() {
+        OURS.store(t, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn user_idle_ms() -> u32 {
     if last_input() == Some(OURS.load(Ordering::Relaxed)) {
         // SAFETY: no arguments; the tick count wraps the same way dwTime does.
@@ -290,6 +308,14 @@ mod tests {
         assert!(!awake_wanted(&Settings::default(), true, false), "nothing looks after them");
         assert!(!awake_wanted(&rejoin, false, false), "no clients");
         assert!(!awake_wanted(&off, true, false), "stayAwake off");
+    }
+
+    #[test]
+    fn presses_up_to_a_fifth_early_and_never_late() {
+        let every = 15 * 60_000;
+        let dues: Vec<i64> = (0..500).map(|i| 1_700_000_000_000 + i * 7_919).map(|since| due_at(since, 15) - since).collect();
+        assert!(dues.iter().all(|&d| (every - every / 5..=every).contains(&d)));
+        assert!(dues.iter().any(|&d| d < every - every / 10), "the interval varies");
     }
 
     #[test]

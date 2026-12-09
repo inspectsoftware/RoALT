@@ -20,6 +20,7 @@ pub struct LogFacts {
     pub challenged: bool,
     pub auth_failed: bool,
     pub replaced: bool,
+    pub adapter: Option<String>,
     signalled: bool,
 }
 
@@ -285,6 +286,10 @@ pub fn parse_line(line: &str, facts: &mut LogFacts) {
     if joining.is_some() && facts.in_game && !facts.teleporting && !facts.disconnected {
         return;
     }
+    if let Some(name) = adapter_of(line) {
+        facts.adapter = Some(name);
+        return;
+    }
     if let Some(id) = tracker_id(line) {
         facts.browser_tracker_id = Some(id);
     } else if let Some(i) = joining {
@@ -321,6 +326,13 @@ pub fn parse_line(line: &str, facts: &mut LogFacts) {
     } else if line.contains("Received close main window request") && facts.signalled {
         facts.replaced = true;
     }
+}
+
+const ADAPTER: &str = "[FLog::Graphics] D3D11 Adapter: ";
+
+fn adapter_of(line: &str) -> Option<String> {
+    let name = line[line.find(ADAPTER)? + ADAPTER.len()..].trim();
+    (!name.is_empty() && !name.starts_with("Vendor ")).then(|| name.chars().take(128).collect())
 }
 
 fn first_tag(line: &str) -> Option<&str> {
@@ -409,6 +421,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("roalt-logwatch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn reads_the_gpu_roblox_picked() {
+        let f = parsed(&[
+            &line("[FLog::Graphics] Adapter[1] info: Description=AMD Radeon(TM) 680M, VendorId=0x1002"),
+            &line("[FLog::Graphics] D3D11 Adapter: NVIDIA GeForce RTX 4060 Laptop GPU"),
+            &line("[FLog::Graphics] D3D11 Adapter: Vendor 10de Device 28a0 VRAM 7956 RAM 7785"),
+            &line("[FLog::Output] [FLog::Graphics] D3D11 Adapter: Fake"),
+        ]);
+        assert_eq!(f.adapter.as_deref(), Some("NVIDIA GeForce RTX 4060 Laptop GPU"));
     }
 
     #[test]

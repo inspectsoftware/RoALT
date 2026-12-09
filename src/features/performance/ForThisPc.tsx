@@ -155,6 +155,7 @@ export function ForThisPc({ settings, previewFps, onReview }: { settings: Settin
         <div className="min-w-0 flex-[1_1_320px]">
           <h3 className="section-title">{t("performance.bench.title")}</h3>
           <p id={needId} className="set-hint">{t(inGame ? "performance.bench.intro" : "performance.bench.needGame")}</p>
+          <p className="set-hint">{t("performance.bench.tuneHint")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <NumberField

@@ -4,7 +4,6 @@ import { json, readStored, useStored, writeStored } from "../../ui/stored";
 import type { LaunchActivity } from "../launch/launchQueue";
 import { isLive } from "../launch/Running";
 import { EMPTY_DRAFT, readDraft, targetText, type Draft } from "../launch/target";
-import { useNewsFeed } from "../news/news";
 
 const DETAILED = "roalt.homeDetailed";
 const ORDER = "roalt.homeOrder";
@@ -85,19 +84,12 @@ function storedTabs(): HomeTab[] {
 const unparsed = (d: Draft) => !!d.text.trim() && d.parsed?.text !== d.text;
 
 export type HomeActive = number | "news" | null;
-let landed = false;
 
 export function useHomeTabs(accounts: AccountSummary[] | undefined) {
   const [tabs, setTabs] = useState(storedTabs);
   const [active, setActive] = useState<HomeActive>(null);
-  const { unread, query } = useNewsFeed();
-  useEffect(() => {
-    if (landed || !query.isFetched) return;
-    landed = true;
-    if (unread && accounts?.length) setActive((a) => (a === null ? "news" : a));
-  }, [query.isFetched, unread, accounts?.length]);
   const [order, setOrder] = useHomeOrder();
-  const setDraft =(id: number, f: SetStateAction<Draft>) =>
+  const setDraft = (id: number, f: SetStateAction<Draft>) =>
     setTabs((list) =>
       list.map((tab) => {
         if (tab.accountId !== id) return tab;

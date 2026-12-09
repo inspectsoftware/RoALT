@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type Rea
 import { AnimatePresence, motion } from "motion/react";
 import { asError, type AccountSummary, type ClientMetrics, type Instance, type OwnUsage } from "../../api";
 import { requestNavigation } from "../../app/navigation";
-import { useInstances, useMetrics, useOwnUsage } from "../../data";
+import { useGpuAdapters, useInstances, useMetrics, useOwnUsage } from "../../data";
 import { fmtNum, t, type Key } from "../../i18n";
 import { Skeleton } from "../../ui/Bits";
 import { Button } from "../../ui/Button";
@@ -12,14 +12,16 @@ import { Collapse, DUR, EASE_CSS, Num, prefersReducedMotion, RISE, riseIn, SPRIN
 import { StatusPill } from "../../ui/Status";
 import { friendly } from "../../ui/Toast";
 import { accountName, Avatar } from "../accounts/shared";
+import { tunedTag } from "../dashboard/home/decisionText";
 import { LimitsDialog } from "../dashboard/LimitsDialog";
+import { gpuFact } from "../performance/presets";
 import { isRunning, STATE_TONE, STATES, uptime, useNow } from "../launch/Running";
 import { mb, NONE, one, pct, whole } from "./format";
 
 const KEEP = 60;
 
 type Series = { cpu: number[]; mem: number[] };
-type Col = "cpu" | "memory" | "commit" | "gpu" | "gpuMem" | "read" | "write" | "up" | "restarts";
+type Col = "cpu" | "memory" | "commit" | "gpu" | "gpuMem" | "fps" | "fpsLow" | "read" | "write" | "up" | "restarts";
 type Sort = { col: Col; dir: "desc" | "asc" } | null;
 
 function rate(bps: number | null) {
@@ -38,6 +40,8 @@ const SORT_BY: Record<Col, (i: Instance, m?: ClientMetrics) => number | null | u
   commit: (_, m) => m?.privateMb,
   gpu: (_, m) => m?.gpuPct,
   gpuMem: (_, m) => m?.gpuMemMb,
+  fps: (_, m) => m?.fps,
+  fpsLow: (_, m) => m?.fpsLow,
   read: (_, m) => m?.readBps,
   write: (_, m) => m?.writeBps,
   up: (i) => -i.startedAt,
@@ -199,6 +203,7 @@ function ClientTable({ running, byInst, hist, accounts, onLimits }: {
   onLimits: (id: string) => void;
 }) {
   const now = useNow(30_000);
+  const adapters = useGpuAdapters().data;
   const [sort, setSort] = useState(lastSort);
   const [frozen, setFrozen] = useState<string[] | null>(null);
   const inside = useRef({ pointer: false, focus: false });
@@ -264,6 +269,8 @@ function ClientTable({ running, byInst, hist, accounts, onLimits }: {
             {head("commit", "monitor.commitCol", "monitor.commitHint")}
             {head("gpu", "monitor.gpu", "monitor.gpuHint")}
             {head("gpuMem", "monitor.gpuMem", "monitor.gpuMemoryHint")}
+            {head("fps", "monitor.fps", "monitor.fpsHint")}
+            {head("fpsLow", "monitor.fpsLow", "monitor.fpsLowHint")}
             {head("read", "monitor.read")}
             {head("write", "monitor.write")}
             {head("up", "monitor.up")}
@@ -284,6 +291,8 @@ function ClientTable({ running, byInst, hist, accounts, onLimits }: {
             const h = hist.get(i.id);
             const name = nameOf(i, a);
             const pid = t("launch.running.pid", { pid: i.pid });
+            const gpu = gpuFact(i, adapters);
+            const tuned = tunedTag(i.tuned);
             return (
               <tr key={i.id} data-id={i.id}>
                 <td className="mon-acc">
@@ -293,6 +302,13 @@ function ClientTable({ running, byInst, hist, accounts, onLimits }: {
                       {name}
                       <span className="sr-only"> {pid}</span>
                     </span>
+                    {i.appliedLimits.boost && <span className="tag" data-tip={t("dashboard.boostedHint")} tabIndex={0}>{t("dashboard.boosted")}</span>}
+                    {tuned && (
+                      <span className="tag" data-tone={i.tuned?.level ? "busy" : undefined} data-tip={t(i.tuned?.level ? "tuner.tag.heldHint" : "tuner.exemptHint")} tabIndex={0}>
+                        {t(tuned.key, tuned.params)}
+                      </span>
+                    )}
+                    {gpu?.other && <span className="tag" style={{ color: "var(--attention)" }} data-tip={gpu.tip} tabIndex={0}>{gpu.label}</span>}
                   </span>
                 </td>
                 <td>
@@ -307,6 +323,8 @@ function ClientTable({ running, byInst, hist, accounts, onLimits }: {
                 <td className="mon-num">{cell(m && mb(m.privateMb))}</td>
                 <td className="mon-num">{cell(m && pct(m.gpuPct))}</td>
                 <td className="mon-num">{cell(m && mbOr(m.gpuMemMb))}</td>
+                <td className="mon-num">{cell(m && (m.fps === null ? "" : whole(m.fps)))}</td>
+                <td className="mon-num">{cell(m && (m.fpsLow === null ? "" : whole(m.fpsLow)))}</td>
                 <td className="mon-num">{cell(m && rate(m.readBps))}</td>
                 <td className="mon-num">{cell(m && rate(m.writeBps))}</td>
                 <td className="mon-num">{cell(uptime(i.startedAt, now))}</td>

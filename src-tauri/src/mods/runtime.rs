@@ -10,6 +10,7 @@ use super::pack::{self, META_FILE};
 use crate::App;
 use crate::error::{AppError, Result};
 use crate::launcher::client::ClientExe;
+use crate::model::Gpu;
 
 const MARKER: &str = "roalt-mods.json";
 const PLAYER: &str = "RobloxPlayerBeta.exe";
@@ -33,17 +34,30 @@ fn set_last(l: ModsLast) {
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
 }
 
-pub fn prepare(s: &App, exe: ClientExe, self_updates: bool) -> (ClientExe, Option<String>) {
+pub fn prepare(s: &App, exe: ClientExe, self_updates: bool, gpu: Gpu) -> (ClientExe, Option<String>) {
     let on = s.db.settings().map(|v| v.mods_on).unwrap_or(false);
     let mods = if on { super::library::enabled(&s.db).unwrap_or_default() } else { Vec::new() };
+    let lane = super::lanes::wanted(gpu);
     let runtime = super::root().join("runtime");
-    if mods.is_empty() {
-        if runtime.is_dir() {
-            prune(&runtime, Path::new(""), &running());
+    let running = running();
+    if mods.is_empty() && runtime.is_dir() {
+        prune(&runtime, |_| false, &running);
+    }
+    let version = (!exe.bootstrapper && !self_updates).then(|| crate::launcher::update::installed_version(&exe.path)).flatten();
+    if let (Some(version), Some(source)) = (&version, exe.path.parent()) {
+        let key = Key::new(source, version, &mods);
+        for d in super::lanes::dirs().iter().filter(|d| d.is_dir()) {
+            prune(d, |copy| key.fits(copy).is_some(), &running);
         }
+    }
+    if mods.is_empty() && lane.is_none() {
         return (exe, None);
     }
     let skip = |why: String| {
+        if mods.is_empty() {
+            log::info!("GPU lane not used: {why}");
+            return None;
+        }
         log::info!("mods not applied: {why}");
         set_last(ModsLast { applied: false, note: why.clone() });
         Some(why)
@@ -54,24 +68,29 @@ pub fn prepare(s: &App, exe: ClientExe, self_updates: bool) -> (ClientExe, Optio
     if self_updates {
         return (exe, skip(tr!("Roblox is updating itself this launch. Modpacks apply from the next one.")));
     }
-    let Some(version) = crate::launcher::update::installed_version(&exe.path) else {
+    let Some(version) = version else {
         return (exe, skip(tr!("RoALT can't tell which Roblox version this is.")));
     };
-    match copy_for(&runtime, &exe.path, &version, &mods, &running()) {
+    let made = super::ensure_root().map_err(AppError::from).and_then(|_| copy_for(lane.as_deref().unwrap_or(&runtime), &exe.path, &version, &mods, &running));
+    match made {
         Ok((path, stats)) => {
-            if stats.matched == 0 && stats.unmatched > 0 {
-                let why = tr!("{version} — no mod files matched this Roblox version", version = version);
-                set_last(ModsLast { applied: false, note: why });
-            } else if stats.unmatched > 0 {
-                let note = trn!(
-                    stats.unmatched,
-                    "{version} ({n} file didn't match this Roblox version)",
-                    "{version} ({n} files didn't match this Roblox version)",
-                    version = version
-                );
-                set_last(ModsLast { applied: true, note });
-            } else {
-                set_last(ModsLast { applied: true, note: version });
+            if !mods.is_empty() {
+                set_last(if stats.matched == 0 && stats.unmatched > 0 {
+                    ModsLast { applied: false, note: tr!("{version} — no mod files matched this Roblox version", version = version) }
+                } else if stats.unmatched > 0 {
+                    let note = trn!(
+                        stats.unmatched,
+                        "{version} ({n} file didn't match this Roblox version)",
+                        "{version} ({n} files didn't match this Roblox version)",
+                        version = version
+                    );
+                    ModsLast { applied: true, note }
+                } else {
+                    ModsLast { applied: true, note: version }
+                });
+            }
+            if lane.is_some() {
+                super::lanes::prefer(&path, gpu);
             }
             (ClientExe { path, bootstrapper: false }, None)
         }
@@ -97,37 +116,50 @@ struct Marker {
     stats: MatchStats,
 }
 
-fn copy_for(runtime: &Path, source_exe: &Path, version: &str, mods: &[(String, PathBuf)], running: &[PathBuf]) -> Result<(PathBuf, MatchStats)> {
-    let source = source_exe.parent().ok_or_else(|| AppError::Internal("no folder".into()))?;
-    let source_str = source.display().to_string();
-    let mod_ids: Vec<String> = mods.iter().map(|(id, _)| id.clone()).collect();
-    std::fs::create_dir_all(runtime)?;
-    let reuse = std::fs::read_dir(runtime)?.flatten().map(|e| e.path()).find_map(|d| {
-        if d.to_string_lossy().ends_with(".partial") || !d.join("Versions").join(version).join(PLAYER).is_file() {
+struct Key {
+    source: String,
+    version: String,
+    mods: Vec<String>,
+}
+
+impl Key {
+    fn new(source: &Path, version: &str, mods: &[(String, PathBuf)]) -> Self {
+        Key { source: source.display().to_string(), version: version.to_owned(), mods: mods.iter().map(|(id, _)| id.clone()).collect() }
+    }
+
+    fn fits(&self, copy: &Path) -> Option<MatchStats> {
+        if copy.to_string_lossy().ends_with(".partial") || !copy.join("Versions").join(&self.version).join(PLAYER).is_file() {
             return None;
         }
-        let m: Marker = serde_json::from_str(&std::fs::read_to_string(d.join(MARKER)).ok()?).ok()?;
-        (m.source == source_str && m.version == version && m.mods == mod_ids).then_some((d, m.stats))
-    });
+        let m: Marker = serde_json::from_str(&std::fs::read_to_string(copy.join(MARKER)).ok()?).ok()?;
+        (m.source == self.source && m.version == self.version && m.mods == self.mods).then_some(m.stats)
+    }
+}
+
+fn copy_for(runtime: &Path, source_exe: &Path, version: &str, mods: &[(String, PathBuf)], running: &[PathBuf]) -> Result<(PathBuf, MatchStats)> {
+    let source = source_exe.parent().ok_or_else(|| AppError::Internal("no folder".into()))?;
+    let key = Key::new(source, version, mods);
+    std::fs::create_dir_all(runtime)?;
+    let reuse = std::fs::read_dir(runtime)?.flatten().map(|e| e.path()).find_map(|d| Some((key.fits(&d)?, d)));
     let (copy, stats) = match reuse {
-        Some((d, stats)) => {
+        Some((stats, d)) => {
             log::info!("mods: reusing the copy {}", d.display());
             (d, stats)
         }
-        None => build(runtime, source, version, mods, &source_str, &mod_ids)?,
+        None => build(runtime, source, mods, &key)?,
     };
     let vdir = copy.join("Versions").join(version);
     fresh_client_settings(source, &vdir)?;
-    prune(runtime, &copy, running);
+    prune(runtime, |d| d == copy, running);
     Ok((vdir.join(PLAYER), stats))
 }
 
-fn build(runtime: &Path, source: &Path, version: &str, mods: &[(String, PathBuf)], source_str: &str, mod_ids: &[String]) -> Result<(PathBuf, MatchStats)> {
+fn build(runtime: &Path, source: &Path, mods: &[(String, PathBuf)], key: &Key) -> Result<(PathBuf, MatchStats)> {
     let id = uuid::Uuid::new_v4().to_string();
     let partial = runtime.join(format!("{id}.partial"));
     let done = (|| {
-        let (linked, copied, modded, stats) = lay(source, mods, &partial.join("Versions").join(version))?;
-        let marker = serde_json::to_string(&Marker { source: source_str.to_owned(), version: version.to_owned(), mods: mod_ids.to_vec(), stats })
+        let (linked, copied, modded, stats) = lay(source, mods, &partial.join("Versions").join(&key.version))?;
+        let marker = serde_json::to_string(&Marker { source: key.source.clone(), version: key.version.clone(), mods: key.mods.clone(), stats })
             .map_err(|e| AppError::Internal(e.to_string()))?;
         std::fs::write(partial.join(MARKER), marker)?;
         let copy = runtime.join(&id);
@@ -244,13 +276,14 @@ fn real(p: PathBuf) -> PathBuf {
 }
 
 /// Both sides are resolved: Windows reports a client's real path.
-fn prune(runtime: &Path, keep: &Path, running: &[PathBuf]) {
+fn prune(runtime: &Path, keep: impl Fn(&Path) -> bool, running: &[PathBuf]) {
     let running: Vec<PathBuf> = running.iter().cloned().map(real).collect();
     for d in std::fs::read_dir(runtime).into_iter().flatten().flatten().map(|e| e.path()) {
         let resolved = real(d.clone());
-        if d == keep || running.iter().any(|exe| super::inside(exe, &resolved)) {
+        if keep(&d) || running.iter().any(|exe| super::inside(exe, &resolved)) {
             continue;
         }
+        super::lanes::forget(&d);
         let _ = std::fs::remove_file(d.join(MARKER));
         if let Err(e) = std::fs::remove_dir_all(&d) {
             log::debug!("mods: couldn't delete the old copy {} yet: {e}", d.display());
@@ -333,6 +366,23 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         ro.set_readonly(false);
         std::fs::set_permissions(&sky, ro).unwrap();
+        std::fs::remove_dir_all(&f.base).unwrap();
+    }
+
+    #[test]
+    fn a_lane_keeps_the_version_shape_until_roblox_moves_on() {
+        let f = fixture();
+        let lane = f.base.join("lanes").join("power-saving");
+        let (exe, _) = copy_for(&lane, &f.exe, V, &[], &[]).unwrap();
+        assert_eq!(crate::launcher::update::installed_version(&exe).as_deref(), Some(V));
+        assert_eq!(std::fs::read(exe.with_file_name("content").join("sky").join("sky512_bk.tex")).unwrap(), b"DDS roblox sky");
+        let source = f.exe.parent().unwrap();
+        prune(&lane, |d| Key::new(source, V, &[]).fits(d).is_some(), &[]);
+        assert!(exe.is_file(), "the copy of the current version stays");
+        prune(&lane, |d| Key::new(source, V, &f.mods).fits(d).is_some(), std::slice::from_ref(&exe));
+        assert!(exe.is_file(), "a copy a running client started from is kept");
+        prune(&lane, |d| Key::new(source, "version-fedcba9876543210", &[]).fits(d).is_some(), &[]);
+        assert!(!exe.exists(), "a copy of an old version goes");
         std::fs::remove_dir_all(&f.base).unwrap();
     }
 

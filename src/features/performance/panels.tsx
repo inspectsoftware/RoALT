@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { api, type Profile } from "../../api";
 import type { Limits } from "../../bindings/Limits";
-import { qk, useAccounts, useSetSettings, useSettings } from "../../data";
+import type { RoomSource } from "../../bindings/RoomSource";
+import { qk, useAccounts, useGpuAdapters, useSetSettings, useSettings } from "../../data";
 import { fmtNum, t, type Key } from "../../i18n";
 import { Button, IconButton } from "../../ui/Button";
 import { NumberField, Segmented, Switch } from "../../ui/controls";
@@ -18,13 +19,15 @@ import { useRow } from "../settings/kit/rowError";
 import { SettingSection } from "../settings/kit/SettingSection";
 import { SettingRow, type RowRenderers } from "../settings/kit/SettingRow";
 import { BandwidthRow } from "./BandwidthRow";
+import { FrameTimingRow } from "./FrameTimingRow";
 import { benchApplied, ForThisPc } from "./ForThisPc";
 import { FpsRow } from "./FpsControl";
 import { Insights, INSIGHTS_KEY } from "./Insights";
 import { FlagsDialog } from "./FlagsDialog";
-import { FACTS_SHOWN, isApplied, named, ownCaps, presetOf, PRESETS, recommend, type Preset } from "./presets";
+import { FACTS_SHOWN, GPU_LABEL, isApplied, named, ownCaps, presetOf, PRESETS, recommend, type Preset } from "./presets";
 import { ReviewDialog } from "./ReviewDialog";
 import { ShareRow } from "./ShareRow";
+import { TunerForgetRow, TunerPicksRow, WithTunerRow } from "./TunerRows";
 
 function TinyFields() {
   const { ctx, write, setError, describedBy } = useRow();
@@ -128,7 +131,13 @@ function PreviewFpsRow() {
   );
 }
 
+function GpuRow() {
+  const adapters = useGpuAdapters().data ?? [];
+  return <SettingRow id="gpu" detail={adapters.map((a) => `${t(GPU_LABEL[a.kind])}: ${a.name}`).join(" · ")} />;
+}
+
 export const PERFORMANCE_RENDERERS: RowRenderers = {
+  gpu: GpuRow,
   fpsCap: FpsRow,
   tinyOnLaunch: () => <SettingRow id="tinyOnLaunch" below={<TinyBelow />} />,
   graySky: () => (
@@ -140,10 +149,17 @@ export const PERFORMANCE_RENDERERS: RowRenderers = {
   adaptiveBg: () => <SettingRow id="adaptiveBg" below={<BackgroundLimits />} />,
   previewFps: PreviewFpsRow,
   bandwidth: BandwidthRow,
+  frameTiming: FrameTimingRow,
   customFlags: CustomFlagsRow,
+  tunerForget: TunerForgetRow,
+  tunerPicks: TunerPicksRow,
+  fairCap: () => <WithTunerRow id="fairCap" />,
+  loadShield: () => <WithTunerRow id="loadShield" />,
 };
 
 type Review = { open: (profile: Profile, facts?: string[], accounts?: number[]) => void; pick: (profile: Profile, facts: string[]) => void; picked: Profile | null };
+const ROOM_SOURCE: Record<RoomSource, Key> = { tuner: "performance.specs.roomTuned", bench: "performance.specs.roomMeasured", guess: "performance.bench.room" };
+
 const ReviewContext = createContext<Review | null>(null);
 const useReview = () => useContext(ReviewContext)!;
 
@@ -230,7 +246,7 @@ export function PresetsPanel({ block }: { block?: string }) {
     if (!specs || !(id in specs.rooms)) return undefined;
     const n = specs.rooms[id as keyof typeof specs.rooms];
     if (id === pick && n < want) return t("performance.specs.notAll", { n: fmtNum(n), m: fmtNum(want) });
-    return t(specs.measured.includes(id) ? "performance.specs.roomMeasured" : "performance.bench.room", { n: fmtNum(n) });
+    return t(ROOM_SOURCE[specs.source[id as keyof typeof specs.source]], { n: fmtNum(n) });
   };
   const gb = (mb: number) => fmtNum(mb / 1024, { maximumFractionDigits: 1 });
 

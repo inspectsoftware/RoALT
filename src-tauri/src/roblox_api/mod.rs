@@ -33,6 +33,8 @@ const USER_AGENT: &str =
 const MAX_ATTEMPTS: u32 = 3;
 const CSRF: &str = "x-csrf-token";
 const CHALLENGE: &str = "rblx-challenge-id";
+const CHALLENGE_TYPE: &str = "rblx-challenge-type";
+const MODERATED: &str = "User is moderated";
 const TICKET_HEADER: &str = "rbx-authentication-ticket";
 const HEADSHOT_RETRIES: u32 = 5;
 #[cfg(not(test))]
@@ -864,9 +866,11 @@ impl Client {
             if status == StatusCode::FORBIDDEN {
                 let header = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("-");
                 log::warn!(
-                    "{route}: 403 details: CSRF retried {csrf_retried}, x-csrf-token sent back {}, challenge {}, content-type {}, server {}",
+                    "{route}: 403 details: CSRF retried {csrf_retried}, x-csrf-token sent back {}, challenge {}, challenge type {}, message {:?}, content-type {}, server {}",
                     headers.contains_key(CSRF),
                     headers.contains_key(CHALLENGE),
+                    header(CHALLENGE_TYPE),
+                    error_message(&bytes),
                     header("content-type"),
                     header("server"),
                 );
@@ -985,7 +989,7 @@ fn classify(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> AppError {
     match status {
         StatusCode::UNAUTHORIZED if error_code(body) == Some((9002, 2)) => AppError::BoundSessionRequired,
         StatusCode::UNAUTHORIZED => AppError::CookieInvalid,
-        StatusCode::FORBIDDEN if headers.contains_key(CHALLENGE) => AppError::Challenge,
+        StatusCode::FORBIDDEN if headers.contains_key(CHALLENGE) || error_message(body).is_some_and(|m| m == MODERATED) => AppError::Challenge,
         s => AppError::Roblox(format!("HTTP {}", s.as_u16())),
     }
 }
@@ -995,6 +999,12 @@ fn error_code(body: &[u8]) -> Option<(i64, i64)> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let e = v.get("errors").and_then(|e| e.get(0)).unwrap_or(&v);
     Some((e.get("code")?.as_i64()?, e.get("subcode").and_then(Value::as_i64).unwrap_or(0)))
+}
+
+fn error_message(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let e = v.get("errors").and_then(|e| e.get(0)).unwrap_or(&v);
+    Some(e.get("message")?.as_str()?.to_owned())
 }
 
 fn network(e: reqwest::Error) -> AppError {

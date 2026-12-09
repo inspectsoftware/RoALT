@@ -1,3 +1,4 @@
+pub mod lanes;
 pub mod library;
 pub mod pack;
 pub mod runtime;

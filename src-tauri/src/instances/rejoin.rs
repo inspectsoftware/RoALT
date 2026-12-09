@@ -44,6 +44,7 @@ static CHECK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static WAITING_SAID: Mutex<Option<Instant>> = Mutex::new(None);
 const WAITING_SAY_EVERY: Duration = Duration::from_secs(5 * 60);
 static CRASH_HINT_SAID: AtomicBool = AtomicBool::new(false);
+static UNLOCKED: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
 
 pub fn handle(app: &AppHandle, rejoins: Vec<Rejoin>) {
     if rejoins.is_empty() {
@@ -230,7 +231,8 @@ async fn rejoin(app: &AppHandle, r: Rejoin, user_id: Option<i64>) {
         Settings::default()
     });
     let window_ms = i64::from(v.breaker_window_min) * 60_000;
-    let n = with_recent(&s.db, r.account_id, |t| recent_ms(t, commands::now_ms(), window_ms));
+    let now = commands::now_ms();
+    let n = with_recent(&s.db, r.account_id, |t| recent_ms(t, now, window_ms)) + u32::from(cooling(&unlocked_list(), r.account_id, now));
     let (kills, started) = (s.bulk.kills(), Instant::now());
     let mut since = started;
     let (mut closed, mut tries) = (false, 0);
@@ -448,7 +450,7 @@ async fn attempt(app: &AppHandle, s: &App, r: &Rejoin, user_id: Option<i64>, kil
         return None;
     }
     let fps_cap = s.tracker.get(&r.from).and_then(|i| i.fps_cap);
-    match commands::launch_tracked(app, s, r.account_id, target, None, fps_cap, !*closed).await {
+    match commands::launch_tracked(app, s, r.account_id, target, None, fps_cap, !*closed, None).await {
         Ok((_, inst)) if !s.tracker.is_relaunching(&r.from) => {
             log::debug!("auto-{again} of instance {} dropped during the launch: closing {}", r.from, inst.id);
             if let Some((pid, started)) = s.tracker.mark_closing(&inst.id) {
@@ -633,6 +635,27 @@ fn decode_recent(raw: &str) -> Vec<(i64, VecDeque<i64>)> {
         .collect()
 }
 
+fn unlocked_list() -> std::sync::MutexGuard<'static, Vec<(i64, i64)>> {
+    UNLOCKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn unlocked(account_id: i64) {
+    let now = commands::now_ms();
+    let mut list = unlocked_list();
+    list.retain(|&(id, at)| id != account_id && now - at < RECENT_KEEP_MS);
+    list.push((account_id, now));
+    log::info!("account {account_id} unlocked: auto-rejoin waits longer for it for 24 h");
+}
+
+pub fn cooling_last(account_ids: &mut [i64]) {
+    let (unlocked, now) = (unlocked_list(), commands::now_ms());
+    account_ids.sort_by_key(|&id| cooling(&unlocked, id, now));
+}
+
+fn cooling(unlocked: &[(i64, i64)], account_id: i64, now: i64) -> bool {
+    unlocked.iter().any(|&(id, at)| id == account_id && now - at < RECENT_KEEP_MS)
+}
+
 pub(crate) fn backoff(delay_ms: u32, recent: u32) -> u32 {
     delay_ms.saturating_mul(1 << recent.min(16))
 }
@@ -664,6 +687,8 @@ fn skip_reason(s: &App, r: &Rejoin, account: Option<&AccountSummary>, batch: boo
         Some((tr!("it is set to allow disconnects"), false, false))
     } else if account.is_some_and(|a| a.standing == Standing::Banned) {
         Some((tr!("Roblox banned it"), false, false))
+    } else if account.is_some_and(|a| a.status == AccountStatus::Challenged) {
+        Some((super::unlock_hint(), false, true))
     } else if account.is_some_and(|a| a.status != AccountStatus::Valid) {
         Some((tr!("its cookie isn't valid. Sign in to it again"), false, true))
     } else if s.tracker.list().iter().any(busy) {
@@ -779,6 +804,14 @@ mod tests {
         for e in [AppError::CookieInvalid, AppError::Challenge, AppError::BoundSessionRequired, AppError::NotFound, AppError::Invalid("x".into()), AppError::Roblox("HTTP 403".into())] {
             assert!(!e.temporary(), "{e}");
         }
+    }
+
+    #[test]
+    fn an_unlocked_account_cools_down_for_a_day() {
+        let list = [(7, 1_000), (8, 0)];
+        assert!(cooling(&list, 7, 1_000 + RECENT_KEEP_MS - 1));
+        assert!(!cooling(&list, 7, 1_000 + RECENT_KEEP_MS));
+        assert!(!cooling(&list, 9, 1_000));
     }
 
     #[test]

@@ -1,23 +1,27 @@
-import { memo, useRef, useState, type MouseEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { api, type AccountSummary, type Instance } from "../../api";
-import { qk, useGroups, useMetrics, useSystemUsage, withGroupDefaults } from "../../data";
-import { isRtl, t } from "../../i18n";
+import type { FpsSource } from "../../bindings/FpsSource";
+import type { GpuAdapter } from "../../bindings/GpuAdapter";
+import { qk, useGpuAdapters, useGroups, useMetrics, useSystemUsage, useTunerPick, withGroupDefaults } from "../../data";
+import { isRtl, t, type Key } from "../../i18n";
 import { Button, IconButton } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Meter } from "../../ui/Meter";
 import { Morph, Num, SPRING, Swap, TWEEN } from "../../ui/motion";
-import { StatusPill, type Tone } from "../../ui/Status";
+import { StatusPill } from "../../ui/Status";
 import { toastError } from "../../ui/Toast";
 import { accountName, Avatar } from "../accounts/shared";
+import { gpuFact } from "../performance/presets";
 import { launchOne, useLaunchStep } from "../launch/launchQueue";
-import { STATE_TONE, STATES, uptime } from "../launch/Running";
-import { mb, pct } from "../monitor/format";
+import { STATES, uptime } from "../launch/Running";
+import { mb, pct, whole } from "../monitor/format";
+import { ClientPicture, statePill, usePicture } from "./ClientPicture";
 import type { MenuAt } from "./ClientMenu";
 import type { PreviewFps } from "./previewFps";
 import type { useGridDrag } from "./useGridDrag";
-import { useThumbnail } from "./useThumbnail";
+import { CLIENT_WHY, holdCause, tunedTag, type Line } from "./home/decisionText";
 
 export type GripProps = ReturnType<ReturnType<typeof useGridDrag>["grip"]>;
 export type CardActions = {
@@ -27,10 +31,18 @@ export type CardActions = {
   pick: (id: string, range: boolean) => void;
   grip: (id: string) => GripProps;
 };
-type Pill = { tone: Tone; label: string; pulse?: boolean; tip?: string };
-type Tag = { label: string; tip?: string; tone?: "attention" };
+type Tag = { label: string; tip?: string; tone?: "attention" | "busy" };
 
 const capitalized = (s: string) => s.charAt(0).toLocaleUpperCase() + s.slice(1);
+
+export const FPS_TIP: Record<Exclude<FpsSource, "global" | "roblox">, Key> = {
+  explicit: "dashboard.launchFpsCap",
+  own: "dashboard.accountFpsCap",
+  profile: "dashboard.profileFpsCap",
+  rule: "dashboard.ruleFpsCap",
+  group: "dashboard.groupFpsCap",
+  tuner: "dashboard.tunerFpsCap",
+};
 
 const nextText = (i: Instance, now: number) =>
   i.next
@@ -46,17 +58,50 @@ export const cardFlex = (width: number | undefined, detailed: boolean) => {
   return width ? { flex: `0 1 ${width}px`, minWidth } : { flex: `1 1 ${base}px`, maxWidth: base * 1.25, minWidth };
 };
 
-function GameName({ placeId }: { placeId: number | null }) {
+export function cardKeys(i: Instance, hidden: boolean, menu: (at: MenuAt) => void, show: () => unknown, pick?: (range: boolean) => void) {
+  return {
+    onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter") void show();
+      if (pick && e.key === " ") {
+        e.preventDefault();
+        pick(e.shiftKey);
+      }
+      // The webview may not turn this key into a contextmenu event.
+      if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+        e.preventDefault();
+        const r = e.currentTarget.getBoundingClientRect();
+        menu({ inst: i, hidden, x: r.left + 12, y: r.top + 12, from: e.currentTarget });
+      }
+    },
+    onContextMenu: (e: MouseEvent<HTMLElement>) => {
+      e.preventDefault();
+      menu({ inst: i, hidden, x: e.clientX, y: e.clientY, from: e.currentTarget });
+    },
+  };
+}
+
+export function GameName({ placeId }: { placeId: number | null }) {
   const g = useQuery({ queryKey: qk.game(placeId), queryFn: () => api.gameInfo(placeId!), enabled: placeId !== null }).data;
   return <span className="truncate">{placeId === null ? t("dashboard.noGameYet") : g?.name ?? t("dashboard.place", { id: placeId })}</span>;
 }
 
-function tagsOf(i: Instance, a: AccountSummary | undefined, afkOn: boolean, defaultFps: number) {
-  const own = i.limits;
+function tunerTag(i: Instance, cause: Line | null): Tag | null {
+  const tag = tunedTag(i.tuned);
+  if (!tag || !i.tuned) return null;
+  if (i.tuned.level > 0) return { label: t(tag.key, tag.params), tip: cause ? t("tuner.tag.heldWhy", { why: t(cause.key, cause.params) }) : t("tuner.tag.heldHint"), tone: "busy" };
+  return i.tuned.exempt === "held" || i.tuned.exempt === "fullQuality" ? null : { label: t(tag.key, tag.params), tip: t("tuner.exemptHint") };
+}
+
+function tagsOf(i: Instance, a: AccountSummary | undefined, afkOn: boolean, adapters: GpuAdapter[] | undefined, cause: Line | null) {
   const on = i.appliedLimits;
+  const own = on.boost ? { ...i.limits, cpuCap: null, eco: false, trimEveryMin: null } : i.limits;
   const tags: Tag[] = [];
   if (i.held) tags.push({ label: t("dashboard.held"), tip: t("dashboard.heldHint") });
   if (a?.fullQuality) tags.push({ label: t("accounts.detail.fullQuality"), tip: t("accounts.detail.fullQualityHint") });
+  if (on.boost) tags.push({ label: t("dashboard.boosted"), tip: t("dashboard.boostedHint") });
+  const tuner = tunerTag(i, cause);
+  if (tuner) tags.push(tuner);
   if (i.throttled && on.cpuCap !== null) tags.push({ label: t("dashboard.throttled"), tip: t("dashboard.throttledHint"), tone: "attention" });
   if (own.cpuCap !== null) tags.push({ label: t("dashboard.cpuPct", { pct: on.cpuCap ?? own.cpuCap }) });
   if (own.eco) tags.push({ label: t("dashboard.efficiency") });
@@ -64,14 +109,15 @@ function tagsOf(i: Instance, a: AccountSummary | undefined, afkOn: boolean, defa
   if (own.affinity !== null) tags.push({ label: capitalized(t("launch.limits.coresItem")) });
   if (afkOn && !i.antiAfk) tags.push({ label: `${t("dashboard.antiAfk")} · ${t("common.off")}` });
   if (i.micro) tags.push({ label: t("dashboard.micro") });
-  if (i.fpsCap) tags.push({ label: t("dashboard.fpsCap", { fps: i.fpsCap }), tip: t("dashboard.launchFpsCap") });
-  else if (a?.fpsCap) tags.push({ label: t("dashboard.fpsCap", { fps: a.fpsCap }), tip: t("dashboard.accountFpsCap") });
+  if (i.fpsInForce && i.fpsSource !== "global" && i.fpsSource !== "roblox") tags.push({ label: t("dashboard.fpsCap", { fps: i.fpsInForce }), tip: t(FPS_TIP[i.fpsSource]) });
+  const gpu = gpuFact(i, adapters);
+  if (gpu) tags.push({ label: gpu.label, tip: gpu.tip, tone: gpu.other ? "attention" : undefined });
   const inherited = [
     on.cpuCap !== null && own.cpuCap === null && !i.throttled && t("dashboard.cpuPct", { pct: on.cpuCap }),
     on.eco && !own.eco && t("dashboard.efficiency"),
     !!on.trimEveryMin && own.trimEveryMin === null && capitalized(t("launch.limits.trimItem")),
     on.affinity !== null && own.affinity === null && capitalized(t("launch.limits.coresItem")),
-    !i.fpsCap && !a?.fpsCap && !!defaultFps && t("dashboard.fpsCap", { fps: defaultFps }),
+    i.fpsSource === "global" && !!i.fpsInForce && t("dashboard.fpsCap", { fps: i.fpsInForce }),
   ].filter((s): s is string => !!s);
   if (inherited.length) tags.push({ label: t("dashboard.fromSettingsCount", { count: inherited.length }), tip: `${t("dashboard.fromSettings")}: ${inherited.join(" · ")}` });
   return tags;
@@ -93,6 +139,24 @@ function Usage({ id }: { id: string }) {
         <Meter value={m && ram ? m.memoryMb : null} max={ram || 1} label={commit ?? t("home.memory")} className="home-mini-bar" />
         <Num value={m?.memoryMb} format={mb} />
       </span>
+      {m?.fps != null && (
+        <span className="home-mini" data-tip={t("monitor.fpsHint")}>
+          <span className="home-mini-label">{t("monitor.fps")}</span>
+          <Num value={m.fps} format={whole} />
+        </span>
+      )}
+      {m && m.fps === null && m.frameWhy && m.frameWhy !== "ok" && (
+        <span className="home-mini min-w-0" data-tip={t("monitor.fpsHint")}>
+          <span className="home-mini-label">{t("monitor.fps")}</span>
+          <span className="truncate">{t(CLIENT_WHY[m.frameWhy])}</span>
+        </span>
+      )}
+      {m?.fpsLow != null && (
+        <span className="home-mini" data-tip={t("monitor.fpsLowHint")}>
+          <span className="home-mini-label">{t("monitor.fpsLow")}</span>
+          <Num value={m.fpsLow} format={whole} />
+        </span>
+      )}
     </div>
   );
 }
@@ -151,7 +215,7 @@ function SizeHandle({ name, detailed, tab, onSize, onSizing }: { name: string; d
   );
 }
 
-export const ClientCard = memo(function ClientCard({ inst: i, account: a, detailed, width, menuOpen, actions, closing, afkOn, defaultFps, fps, now, selected }: {
+export const ClientCard = memo(function ClientCard({ inst: i, account: a, detailed, width, menuOpen, actions, closing, afkOn, fps, now, selected }: {
   inst: Instance;
   account: AccountSummary | undefined;
   detailed: boolean;
@@ -160,16 +224,15 @@ export const ClientCard = memo(function ClientCard({ inst: i, account: a, detail
   actions: CardActions;
   closing: boolean;
   afkOn: boolean;
-  defaultFps: number;
   fps: PreviewFps;
   now: number;
   selected: boolean;
 }) {
   const onMenu = actions.menu;
   const onPick = (range: boolean) => actions.pick(i.id, range);
-  const canvas = useRef<HTMLCanvasElement>(null);
   const covered = useRef(false);
-  const { status, painted, ageS } = useThumbnail(i.id, canvas, fps, covered);
+  const pic = usePicture(i.id, fps, covered);
+  const status = pic.status;
   const [inside, setInside] = useState(false);
   const step = useLaunchStep();
   const tab = inside ? 0 : -1;
@@ -179,20 +242,13 @@ export const ClientCard = memo(function ClientCard({ inst: i, account: a, detail
   const rejoining = i.relaunching && i.state === "disconnected";
   const again = i.state === "disconnected" && !i.relaunching && a ? a : null;
   const advice = i.state === "disconnected" && !i.note ? i.advice : null;
-  const pictureNote = status === "minimized" ? t("dashboard.minimized")
-    : status === "noWindow" ? t("dashboard.noWindow")
-    : status === "pending" ? t("dashboard.waitingPicture")
-    : status === "unsupported" ? t(fps === 0 ? "dashboard.previewsOff" : "dashboard.noPreview")
-    : "";
-  const pill: Pill | null = closing ? { tone: "neutral", label: t("launch.running.closing"), pulse: true }
-    : rejoining ? { tone: "info", label: t("launch.state.rejoining"), pulse: true }
-    : i.state !== "inGame" ? { tone: STATE_TONE[i.state], label: STATES[i.state][0], pulse: i.state !== "disconnected", tip: advice?.todo }
-    : painted && pictureNote ? { tone: "neutral", label: pictureNote, tip: hidden ? t("dashboard.lastPictureHint") : undefined }
-    : ageS !== null ? { tone: "neutral", label: t("dashboard.pictureAge", { s: ageS }), tip: t("dashboard.pictureAgeHint") }
-    : null;
+  const pill = statePill(i, closing, pic);
   covered.current = !!pill || menuOpen;
   const groups = useGroups().data;
-  const tags = detailed ? tagsOf(i, a && withGroupDefaults(a, groups ?? []), afkOn, defaultFps) : [];
+  const adapters = useGpuAdapters().data;
+  const heldBack = !!i.tuned?.level;
+  const cause = useTunerPick((s) => (heldBack ? holdCause(s.decisions, i.id) : null)).data ?? null;
+  const tags = detailed ? tagsOf(i, a && withGroupDefaults(a, groups ?? []), afkOn, adapters, cause) : [];
   const show = () => api.instanceShow(i.id, "focus").catch(toastError);
   const minimize = () => api.instanceShow(i.id, hidden ? "restore" : "minimize").catch(toastError);
   const menuFrom = (e: MouseEvent<HTMLElement>) => {
@@ -226,39 +282,9 @@ export const ClientCard = memo(function ClientCard({ inst: i, account: a, detail
       onDoubleClick={(e) => {
         if (!(e.ctrlKey || e.metaKey || e.shiftKey || (e.target as Element).closest("button, .home-pic"))) void show();
       }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter") void show();
-        if (e.key === " ") {
-          e.preventDefault();
-          onPick(e.shiftKey);
-        }
-        // The webview may not turn this key into a contextmenu event.
-        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-          e.preventDefault();
-          const r = e.currentTarget.getBoundingClientRect();
-          onMenu({ inst: i, hidden, x: r.left + 12, y: r.top + 12, from: e.currentTarget });
-        }
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onMenu({ inst: i, hidden, x: e.clientX, y: e.clientY, from: e.currentTarget });
-      }}
+      {...cardKeys(i, hidden, onMenu, show, onPick)}
     >
-      <div
-        className="home-pic"
-        data-painted={painted || undefined}
-        data-dim={(painted && (!!pictureNote || ageS !== null)) || undefined}
-        onClick={(e) => {
-          if (e.detail < 2 && !(e.target as Element).closest("button")) void show();
-        }}
-      >
-        <canvas ref={canvas} aria-hidden="true" />
-        {!painted && (
-          <span className="home-pic-wait" data-breathe={status === null || status === "pending" || status === "noWindow" || undefined}>
-            {pictureNote}
-          </span>
-        )}
+      <ClientPicture pic={pic} onShow={() => void show()}>
         <AnimatePresence initial={false}>
           {pill && (
             <motion.div
@@ -289,7 +315,7 @@ export const ClientCard = memo(function ClientCard({ inst: i, account: a, detail
             {more}
           </div>
         )}
-      </div>
+      </ClientPicture>
       {detailed ? (
         <div className="home-info">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -308,7 +334,7 @@ export const ClientCard = memo(function ClientCard({ inst: i, account: a, detail
           {tags.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {tags.map((g) => (
-                <span key={g.label} className={`tag ${g.tone ? "text-attention" : ""}`} data-tip={g.tip} tabIndex={g.tip ? tab : undefined}>
+                <span key={g.label} className={`tag ${g.tone === "attention" ? "text-attention" : ""}`} data-tone={g.tone === "busy" ? g.tone : undefined} data-tip={g.tip} tabIndex={g.tip ? tab : undefined}>
                   {g.label}
                   {g.tip && <span className="sr-only"> {g.tip}</span>}
                 </span>

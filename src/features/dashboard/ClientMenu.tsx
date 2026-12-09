@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { api, type AccountSummary, type Instance, type Limits, type WindowShow } from "../../api";
-import { useInstances, useSettings } from "../../data";
+import { useInstances, useSettings, useUpdateAccount } from "../../data";
 import { t } from "../../i18n";
 import { ContextMenu, MenuCheckItem, MenuItem, MenuLabel, MenuSeparator } from "../../ui/Popover";
 import { toast, toastError } from "../../ui/Toast";
@@ -27,6 +27,7 @@ export function ClientMenu({ at, account, onClose, afkOn, closing, onLimits, onC
   const ref = useRef<HTMLDivElement>(null);
   const settings = useSettings().data;
   const step = useLaunchStep();
+  const update = useUpdateAccount();
   const i = useInstances().data?.find((x) => x.id === at?.inst.id && x.state !== "exited");
 
   const gone = !!at && !i;
@@ -62,6 +63,7 @@ export function ClientMenu({ at, account, onClose, afkOn, closing, onLimits, onC
           <MenuCheckItem checked={i.held} onChange={(on) => api.instanceTakeControl(i.id, on).catch(toastError)}>{t("dashboard.takeControl")}</MenuCheckItem>
           <MenuItem icon="grid" onSelect={() => void micro()}>{i.micro ? t("dashboard.normalSize") : t("dashboard.microWindow", tiny)}</MenuItem>
           {server && <MenuItem icon="link" onSelect={() => copyRoaltLink(server)}>{t("share.copyLink")}</MenuItem>}
+          {account && !account.main && <MenuItem icon="star" onSelect={() => update.mutate({ id: account.id, patch: { main: true } })}>{t("home.makeMain")}</MenuItem>}
           <MenuSeparator />
           <MenuItem icon="refresh" onSelect={() => void trim()}>{t("dashboard.trimMemory")}</MenuItem>
           <div role="group" aria-label={t("dashboard.cpuLimit")} className="home-menu-caps">

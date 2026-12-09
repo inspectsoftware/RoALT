@@ -32,17 +32,22 @@ fn rejoining() -> String {
 fn launching() -> String {
     tr!("Another launch is in progress, try again in a moment.")
 }
+pub(crate) fn measuring() -> String {
+    tr!("RoALT is measuring. Wait or press Stop.")
+}
 const TICK: Duration = Duration::from_millis(500);
 const BIND_WAIT: Duration = Duration::from_secs(30);
 const FOLLOW_WAIT: Duration = Duration::from_secs(90);
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 const CLOSE_WAIT: Duration = Duration::from_secs(10);
 const REFUSAL_LASTS: Duration = Duration::from_secs(10 * 60);
+const TUNER_PACE_MAX: Duration = Duration::from_secs(60);
 
 pub struct Bulk {
     inner: Mutex<Option<Batch>>,
     rejoining: AtomicUsize,
     launches: AtomicUsize,
+    measuring: AtomicUsize,
     last_launch: Mutex<Option<Instant>>,
     kills: AtomicU64,
     refusals: Mutex<(u32, Option<Instant>)>,
@@ -77,6 +82,7 @@ impl Bulk {
             inner: Mutex::new(None),
             rejoining: AtomicUsize::new(0),
             launches: AtomicUsize::new(0),
+            measuring: AtomicUsize::new(0),
             last_launch: Mutex::new(None),
             kills: AtomicU64::new(0),
             refusals: Mutex::new((0, None)),
@@ -153,7 +159,27 @@ impl Bulk {
         busy(&self.launches)
     }
 
+    pub fn measuring(&self) -> bool {
+        self.measuring.load(Ordering::SeqCst) > 0
+    }
+
+    /// Refuses a launch the user started while RoALT measures.
+    pub fn check_user_launch(&self) -> Result<()> {
+        if self.measuring() { Err(AppError::Invalid(measuring())) } else { Ok(()) }
+    }
+
+    /// Holds user launches and benchmarks off for a whole measuring run; refused while anything else launches.
+    pub fn begin_measuring(&self) -> Result<Busy<'_>> {
+        self.check_user_launch()?;
+        if self.any_busy() {
+            return Err(AppError::Invalid(tr!("Wait for the launches to finish first.")));
+        }
+        self.measuring.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).map_err(|_| AppError::Invalid(measuring()))?;
+        Ok(Busy(&self.measuring))
+    }
+
     pub fn check_single_launch(&self) -> Result<()> {
+        self.check_user_launch()?;
         if self.running() {
             Err(AppError::Invalid(tr!("A batch is still running.")))
         } else if self.rejoining.load(Ordering::SeqCst) > 0 {
@@ -169,8 +195,13 @@ impl Bulk {
         Ok(Busy(&self.launches))
     }
 
+    /// A batch, rejoin or launch is under way; a measuring run alone does not count.
+    pub fn any_launching(&self) -> bool {
+        self.running() || [&self.rejoining, &self.launches].iter().any(|n| n.load(Ordering::SeqCst) > 0)
+    }
+
     pub fn any_busy(&self) -> bool {
-        self.running() || self.rejoining.load(Ordering::SeqCst) > 0 || self.launches.load(Ordering::SeqCst) > 0
+        self.any_launching() || self.measuring()
     }
 
     pub fn cancel(&self, batch_id: &str) -> Result<()> {
@@ -196,38 +227,15 @@ impl Default for Bulk {
 
 pub fn start(app: AppHandle, mut req: BulkRequest) -> Result<String> {
     req.fps_cap = crate::commands::launch_fps(req.fps_cap)?;
+    crate::instances::rejoin::cooling_last(&mut req.account_ids);
     let s = app.state::<App>();
     let ids = &req.account_ids;
-    if ids.is_empty() {
-        return Err(AppError::Invalid(tr!("Pick at least one account.")));
-    }
-    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
-        return Err(AppError::Invalid(tr!("An account is in the list twice.")));
-    }
-    if s.vault.is_locked() {
-        return Err(AppError::Locked);
-    }
-    if s.update.installing() {
-        return Err(AppError::Invalid(crate::commands::installing()));
-    }
-    let mut accounts = Vec::with_capacity(ids.len());
-    let played = crate::instances::limits::played(&s);
-    let mut laid_out = Vec::new();
     let streamer = s.db.settings().is_ok_and(|v| v.streamer_mode);
-    for &id in ids {
-        let a = s.db.effective(id)?;
-        if !played.contains(&id) {
-            laid_out.push(id);
-        }
-        let name = shown_name(&a, streamer);
-        if let Some(why) = cant_launch(&a) {
-            return Err(AppError::Invalid(tr!("{name} can't launch: {why}", name = name, why = why)));
-        }
-        if s.tracker.has_live_client(id) {
-            return Err(AppError::Invalid(tr!("{name} is already running. Untick it or close its client first.", name = name)));
-        }
-        accounts.push(Account { id, user_id: a.user_id, name, allow_disconnect: a.allow_disconnect });
-    }
+    let checked = check_accounts(&s, ids, streamer)?;
+    s.bulk.check_user_launch()?;
+    let played = crate::instances::limits::played(&s);
+    let laid_out: Vec<i64> = ids.iter().copied().filter(|id| !played.contains(id)).collect();
+    let accounts: Vec<Account> = checked.iter().map(|a| Account { id: a.id, user_id: a.user_id, name: shown_name(a, streamer), allow_disconnect: a.allow_disconnect }).collect();
     if ids.len() > 1 && !s.multi.is_active() {
         let v = s.db.settings()?;
         if !v.multi_instance {
@@ -371,6 +379,11 @@ impl Run {
         let mut pace = Pace::default();
         for (i, a) in self.accounts.iter().enumerate() {
             if i > 0
+                && let Some(why) = self.wait(TUNER_PACE_MAX, || !self.app.state::<App>().tuner.pace_hint()).await
+            {
+                return Some(why);
+            }
+            if i > 0
                 && let Some(why) = self.wait(jittered(pace.delay(req.delay_ms)), || false).await
             {
                 return Some(why);
@@ -406,7 +419,7 @@ impl Run {
             };
             loop {
                 self.set_stage(i, BulkStage::Ticket);
-                let refused = match crate::commands::launch_tracked(&self.app, &s, a.id, target.clone(), Some(req.delay_ms), req.fps_cap, true).await {
+                let refused = match crate::commands::launch_tracked(&self.app, &s, a.id, target.clone(), Some(req.delay_ms), req.fps_cap, true, None).await {
                     Ok((info, inst)) => {
                         self.update(|p| {
                             p.items[i].instance_id = Some(inst.id.clone());
@@ -788,14 +801,42 @@ pub(crate) fn shown_name(a: &AccountSummary, streamer: bool) -> String {
     }
 }
 
-fn cant_launch(a: &AccountSummary) -> Option<String> {
+pub(crate) fn check_accounts(s: &App, ids: &[i64], streamer: bool) -> Result<Vec<AccountSummary>> {
+    if ids.is_empty() {
+        return Err(AppError::Invalid(tr!("Pick at least one account.")));
+    }
+    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+        return Err(AppError::Invalid(tr!("An account is in the list twice.")));
+    }
+    if s.vault.is_locked() {
+        return Err(AppError::Locked);
+    }
+    if s.update.installing() {
+        return Err(AppError::Invalid(crate::commands::installing()));
+    }
+    ids.iter()
+        .map(|&id| {
+            let a = s.db.effective(id)?;
+            let name = shown_name(&a, streamer);
+            if let Some(why) = cant_launch(&a) {
+                return Err(AppError::Invalid(tr!("{name} can't launch: {why}", name = name, why = why)));
+            }
+            if s.tracker.has_live_client(id) {
+                return Err(AppError::Invalid(tr!("{name} is already running. Untick it or close its client first.", name = name)));
+            }
+            Ok(a)
+        })
+        .collect()
+}
+
+pub(crate) fn cant_launch(a: &AccountSummary) -> Option<String> {
     if a.standing == Standing::Banned {
         return Some(tr!("Roblox banned it."));
     }
     match a.status {
         AccountStatus::Valid => None,
         AccountStatus::Invalid => Some(tr!("its cookie is no longer valid. Sign in to it again.")),
-        AccountStatus::Challenged => Some(tr!("Roblox wants a human check. Sign in to it again.")),
+        AccountStatus::Challenged => Some(format!("{}.", crate::instances::unlock_hint())),
         AccountStatus::Unknown => Some(tr!("its sign-in hasn't been checked yet. Check it first.")),
     }
 }
@@ -1112,6 +1153,22 @@ mod tests {
         let progress = new_progress("b".into(), &req, &accounts(&[1]));
         *b.batch() = Some(Batch { progress, cancel: Arc::new(AtomicBool::new(false)) });
         assert!(b.begin_rejoin().is_none() && b.any_busy());
+    }
+
+    #[test]
+    fn measuring_refuses_user_launches_and_waits_for_launches_to_finish() {
+        let b = Bulk::new();
+        let launch = b.begin_launch();
+        assert!(b.begin_measuring().is_err(), "a launch is still going");
+        drop(launch);
+        let run = b.begin_measuring().unwrap();
+        assert!(b.measuring() && b.any_busy() && !b.any_launching());
+        assert!(matches!(b.begin_measuring(), Err(AppError::Invalid(m)) if m == measuring()));
+        assert!(matches!(b.check_single_launch(), Err(AppError::Invalid(m)) if m == measuring()));
+        assert!(matches!(b.check_user_launch(), Err(AppError::Invalid(m)) if m == measuring()));
+        assert!(b.begin_rejoin().is_some(), "automatic rejoins still go ahead");
+        drop(run);
+        assert!(!b.measuring() && b.check_single_launch().is_ok());
     }
 
     #[test]

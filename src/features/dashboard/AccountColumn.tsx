@@ -39,6 +39,11 @@ export function AccountColumn({ account: a, inst }: { account: AccountSummary; i
     <aside className="panel acct-col" aria-label={t("home.acct.label")}>
       <Section label={t("home.acct.status")}>
         <StatusLine account={a} checking={checking} onValidate={() => !checking && validate.mutate()} />
+        {a.status === "challenged" && (
+          <Button icon="globe" block onClick={() => browseAs(a.id)}>
+            {t("accounts.detail.unlock")}
+          </Button>
+        )}
         {(a.status === "invalid" || a.status === "challenged") && (
           <Button icon="signin" block onClick={() => signInAgain([a.id])}>
             {t("accounts.detail.signInAgain")}

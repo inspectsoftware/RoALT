@@ -386,7 +386,7 @@ async fn launch(app: &AppHandle, id: i64) -> Result<()> {
             }
             commands::apply_favourite_profile(app, fav.options.profile.as_ref())?;
             let _single = s.bulk.begin_single_launch()?;
-            commands::launch_tracked(app, &s, ids[0], fav.target, None, fav.options.fps_cap, true).await?;
+            commands::launch_tracked(app, &s, ids[0], fav.target, None, fav.options.fps_cap, true, None).await?;
         }
         _ => {
             commands::apply_favourite_profile(app, fav.options.profile.as_ref())?;

@@ -7,7 +7,7 @@ import { Meter } from "../../ui/Meter";
 import { Collapse, Num, riseIn, STAGGER, Swap } from "../../ui/motion";
 import { TONE_COLOR } from "../../ui/Status";
 import { accountName, Avatar } from "../accounts/shared";
-import { signInAgain } from "../accounts/SignInAgainDialog";
+import { browseAs } from "../../app/navigation";
 import { useLaunchActivity, type LaunchRow } from "./launchQueue";
 import "./launch.css";
 
@@ -85,7 +85,7 @@ export function LaunchProgress({ onPick, variant = "full" }: { onPick: (ids: num
               <span className={`mono col-span-2 ps-[30px] text-xs ${s.kind === "failed" ? "text-attention" : s.kind === "inGame" ? "text-fg" : "text-fg-3"}`}>{note}</span>
               {r.account?.status === "challenged" && (
                 <span className="col-span-2 ps-[30px]">
-                  <Button size="sm" icon="signin" onClick={() => signInAgain([r.accountId])}>{t("accounts.detail.signInAgain")}</Button>
+                  <Button size="sm" icon="globe" onClick={() => browseAs(r.accountId)}>{t("accounts.detail.unlock")}</Button>
                 </span>
               )}
             </li>

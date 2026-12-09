@@ -1,4 +1,6 @@
-import type { AccountSummary, Profile, Settings } from "../../api";
+import type { AccountSummary, Instance, Profile, Settings } from "../../api";
+import type { GpuAdapter } from "../../bindings/GpuAdapter";
+import type { Gpu } from "../../bindings/Gpu";
 import type { PresetRooms } from "../../bindings/PresetRooms";
 import type { RenderFlags } from "../../bindings/RenderFlags";
 import { fmtList, t, type Key } from "../../i18n";
@@ -71,8 +73,18 @@ export const LABELS: Record<ProfileKey, Key> = {
   autoSpread: "settings.spread",
   fairCap: "settings.fairCap",
   adaptive: "settings.adaptive",
+  gpu: "settings.gpu",
 };
+
+export const GPU_LABEL = { auto: "performance.gpuAuto", powerSaving: "performance.gpuPowerSaving", highPerformance: "performance.gpuHighPerformance" } as const satisfies Record<Gpu, Key>;
 export const KEYS = Object.keys(LABELS) as ProfileKey[];
+
+export function gpuFact(i: Instance, adapters: readonly GpuAdapter[] | undefined) {
+  if (!i.gpuAdapter || !adapters?.length) return null;
+  const asked = i.gpu && adapters.find((a) => a.kind === i.gpu);
+  const other = !!asked && asked.name !== i.gpuAdapter;
+  return { label: i.gpuAdapter, tip: other ? t("dashboard.gpuOther", { gpu: t(GPU_LABEL[asked.kind]) }) : t("dashboard.gpuHint"), other };
+}
 
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -85,6 +97,6 @@ export const SHARED: readonly ProfileKey[] = ["memThrottle", "trimEveryMin", "au
 export const perClient = (p: Profile): Profile =>
   Object.fromEntries(Object.entries(p).filter(([k]) => k !== "previewFps" && !SHARED.includes(k as ProfileKey)));
 
-export const presetOf = (p: Profile) => PRESETS.find((x) => KEYS.every((k) => same(perClient(x.profile)[k] ?? null, p[k] ?? null)));
+export const presetOf = (p: Profile) => PRESETS.find((x) => KEYS.every((k) => k === "gpu" || same(perClient(x.profile)[k] ?? null, p[k] ?? null)));
 
 export const ownCaps = (accounts: AccountSummary[]) => fmtList(accounts.filter((a) => a.fpsCap).map((a) => `${accountName(a)} (${a.fpsCap})`));

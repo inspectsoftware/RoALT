@@ -9,7 +9,7 @@ pub enum AppError {
     WrongPassword,
     #[error("This cookie is not valid or has expired. Sign in again.")]
     CookieInvalid,
-    #[error("Roblox wants a human check for this account. Sign in to it again with Add account > Sign in with Roblox.")]
+    #[error("Roblox locked this account or wants a human check.")]
     Challenge,
     #[error("Roblox is limiting requests. Try again in {0} s.")]
     RateLimited(u64),
@@ -87,9 +87,7 @@ impl AppError {
             Self::Locked => tr!("The vault is locked."),
             Self::WrongPassword => tr!("Wrong password."),
             Self::CookieInvalid => tr!("This cookie is not valid or has expired. Sign in again."),
-            Self::Challenge => {
-                tr!("Roblox wants a human check for this account. Sign in to it again with Add account > Sign in with Roblox.")
-            }
+            Self::Challenge => format!("{}.", crate::instances::unlock_hint()),
             Self::RateLimited(s) => tr!("Roblox is limiting requests. Try again in {seconds} s.", seconds = s),
             Self::BoundSessionRequired => tr!("Roblox now requires a bound session for this account."),
             Self::Roblox(why) => tr!("Roblox answered unexpectedly ({why}).", why = why),

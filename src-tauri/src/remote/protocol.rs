@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::instances::tuner::TunerBrief;
 use crate::model::{
     AccountStatus, AccountSummary, BulkItem, BulkProgress, BulkRequest, BulkStage, ClientMetrics, Crash, CrashKind, Favourite, Group, Instance,
     InstanceState, LaunchTarget, Limits, NextAction, RemoteRole, SystemUsage,
@@ -360,6 +361,7 @@ pub struct RemoteSnapshot {
     #[ts(type = "number | null")]
     pub shutdown_at: Option<i64>,
     pub crashes: Vec<RemoteCrash>,
+    pub tuner: Option<TunerBrief>,
 }
 
 #[derive(Serialize, TS, Clone, Debug)]
@@ -402,6 +404,7 @@ pub enum RemoteEvent {
         #[serde(rename = "shutdownAt")]
         #[ts(type = "number | null")]
         shutdown_at: Option<i64>,
+        tuner: Option<TunerBrief>,
     },
     BulkProgress {
         batch: u32,
@@ -608,6 +611,7 @@ mod tests {
             bulk_progress: Some((&bulk).into()),
             shutdown_at: None,
             crashes: Vec::new(),
+            tuner: None,
         };
         let json = serde_json::to_string(&RemoteEvent::Snapshot { batch: 0, data: snap }).unwrap();
         for secret in ["SECRET", "notes", "launchArgs", "customFlags", "profile", "linkCode", "accessCode", "launchData", "jobId", "defaults"] {
@@ -677,6 +681,9 @@ mod tests {
             write_bps: None,
             gpu_pct: None,
             gpu_mem_mb: None,
+            fps: None,
+            fps_low: None,
+            frame_why: None,
         };
         let mut inst = instance();
         inst.note = Some(long.clone());
@@ -700,6 +707,7 @@ mod tests {
             }),
             shutdown_at: None,
             crashes: first_page(vec![(&crash).into(); n], &mut more, page_of(RemotePage::Crashes)),
+            tuner: None,
         };
         assert!(more.after(|batch| RemoteEvent::Snapshot { batch, data: snap }).iter().all(|ev| super::super::fits_frame(encode_json(ev).unwrap().len())));
     }

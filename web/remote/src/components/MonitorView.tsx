@@ -1,5 +1,22 @@
 import { useState } from "react";
 import type { PcRuntime, RemoteManager } from "../transport";
+import type { TunerPhase } from "../types";
+
+const TUNER_PHASE: Record<TunerPhase, string> = {
+  off: "Off",
+  noMain: "No MAIN marked",
+  mainNotRunning: "MAIN isn't running",
+  mainHeld: "Paused: MAIN is under your control",
+  mainLoading: "MAIN is loading",
+  noAlts: "No alts to hold back",
+  learning: "Learning MAIN's usual frame times",
+  steady: "MAIN is smooth",
+  protecting: "Protecting MAIN",
+  easing: "Easing off",
+  notAlts: "The alts aren't the cause",
+  checking: "Quick check",
+  ramping: "Find my limit",
+};
 
 export function MonitorView({
   rt,
@@ -50,6 +67,18 @@ export function MonitorView({
           </div>
         </div>
       </div>
+
+      {snap.tuner && (
+        <div className="glass-card rounded-2xl p-4">
+          <div className="text-xs text-zinc-400">Tuner</div>
+          <div className="mt-1 text-sm text-white">{TUNER_PHASE[snap.tuner.phase] ?? snap.tuner.phase}</div>
+          <div className="mt-1 font-mono text-xs text-zinc-300">
+            Held back: {snap.tuner.heldBack}
+            {snap.tuner.mainFps != null && ` · MAIN ${Math.round(snap.tuner.mainFps)} FPS`}
+            {snap.tuner.mainLow != null && ` · 1% low ${Math.round(snap.tuner.mainLow)}`}
+          </div>
+        </div>
+      )}
 
       {!readonly && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

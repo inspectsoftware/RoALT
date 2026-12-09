@@ -55,6 +55,7 @@ const metrics = obj({
   gpuMemMb: opt(num),
 });
 const systemUsage = obj({ cpuPct: opt(num), memUsedMb: num, memTotalMb: num });
+const tuner = obj({ phase: str, heldBack: num, mainFps: opt(num), mainLow: opt(num) });
 const empty = obj({});
 const bulkStage = byKind("kind", {
   queued: empty,
@@ -84,6 +85,7 @@ const snapshot = obj({
   bulkProgress: opt(bulk),
   shutdownAt: opt(num),
   crashes: arr(crash),
+  tuner: opt(tuner),
 });
 const page = byKind("list", {
   groups: obj({ items: arr(group) }),
@@ -100,7 +102,7 @@ const event = byKind("t", {
   accountsPage: obj({ batch: num, offset: num, accounts: arr(account) }),
   page: obj({ batch: num, offset: num, page }),
   instancesUpdated: obj({ batch: num, instances: arr(instance) }),
-  metricsUpdated: obj({ batch: num, metrics: arr(metrics), systemUsage: opt(systemUsage), windowsLocked: bool, vaultLocked: bool, shutdownAt: opt(num) }),
+  metricsUpdated: obj({ batch: num, metrics: arr(metrics), systemUsage: opt(systemUsage), windowsLocked: bool, vaultLocked: bool, shutdownAt: opt(num), tuner: opt(tuner) }),
   bulkProgress: obj({ batch: num, progress: bulk }),
   rpcResult: obj({ reqId: num, ok: bool, error: opt(str), code: opt(str) }),
   notice: obj({ error: bool, message: str }),

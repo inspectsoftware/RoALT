@@ -13,6 +13,7 @@ mod hotkeys;
 mod error;
 mod instances;
 mod launcher;
+mod mcp;
 mod http;
 mod model;
 mod mods;
@@ -62,6 +63,7 @@ pub struct App {
     pub tracker: instances::Tracker,
     pub multi: instances::multi::Multi,
     pub limiter: instances::limits::Limiter,
+    pub tuner: instances::tuner::Tuner,
     pub metrics: instances::metrics::Sampler,
     pub bulk: launcher::bulk::Bulk,
     pub discord: discord::Discord,
@@ -479,6 +481,7 @@ fn init(app: &TauriApp, data_dir: &Path, moved_from: Option<&Path>) -> std::resu
         tracker: instances::Tracker::new(),
         multi,
         limiter: instances::limits::Limiter::new(),
+        tuner: instances::tuner::Tuner::new(),
         metrics: instances::metrics::Sampler::new(),
         bulk: launcher::bulk::Bulk::new(),
         discord: discord::Discord::new(),
@@ -493,10 +496,12 @@ fn init(app: &TauriApp, data_dir: &Path, moved_from: Option<&Path>) -> std::resu
         commands::arm_close_at(app.handle(), at);
     }
     launcher::flags::restore();
+    instances::tuner::spawn_lease();
     instances::Tracker::spawn(app.handle().clone());
     let watchdog_restart = std::env::args().any(|a| a == watchdog::TRAY_ARG);
     let locked_restart = watchdog_restart && app.state::<App>().vault.is_locked();
-    let quiet = !locked_restart && (!commands::open_link(app.handle(), std::env::args().skip(1)) || watchdog_restart);
+    let background = std::env::args().any(|a| a == mcp::START_ARG);
+    let quiet = !locked_restart && (!commands::open_link(app.handle(), std::env::args().skip(1)) || watchdog_restart || background);
     if locked_restart {
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
@@ -548,6 +553,7 @@ fn init(app: &TauriApp, data_dir: &Path, moved_from: Option<&Path>) -> std::resu
     launcher::client_settings::spawn(app.handle().clone());
     discord::spawn(app.handle().clone());
     remote::spawn(app.handle().clone());
+    mcp::spawn(app.handle().clone());
     watch::spawn(app.handle().clone());
     rpc::spawn(app.handle().clone());
     launcher::update::spawn(app.handle().clone());
@@ -557,6 +563,7 @@ fn init(app: &TauriApp, data_dir: &Path, moved_from: Option<&Path>) -> std::resu
     let sweep_app = app.handle().clone();
     let sweep_dir = data_dir.to_owned();
     let _ = std::thread::Builder::new().name("startup-sweep".into()).spawn(move || {
+        instances::leftovers::sweep();
         webview::sweep_temp_profiles(&sweep_dir);
         webview::sweep_dirty_profiles(&sweep_dir);
         cookie_export::sweep(&sweep_dir);
@@ -577,6 +584,7 @@ fn init(app: &TauriApp, data_dir: &Path, moved_from: Option<&Path>) -> std::resu
 }
 
 pub(crate) fn exit_cleanup(app: &AppHandle) {
+    instances::tuner::lease_release();
     instances::remote_input::release_now(Duration::from_millis(500));
     let Some(s) = app.try_state::<App>() else { return };
     s.tracker.persist(&s.db, true);
@@ -585,6 +593,7 @@ pub(crate) fn exit_cleanup(app: &AppHandle) {
         log::warn!("could not record playtime at exit: {e}");
     }
     s.limiter.release_all();
+    instances::frames::stop();
     cookie_export::delete_all();
     launcher::client_settings::restore(&s.db);
     launcher::flags::restore();
@@ -710,6 +719,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
+        std::process::exit(mcp::bridge());
+    }
     watchdog::wait_for_previous();
     webview::clear_webview2_env();
     i18n::set("");
@@ -724,7 +736,8 @@ fn main() {
     tauri::Builder::default()
         // The single-instance plugin must be registered first.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if commands::open_link(app, args) {
+            let background = args.iter().any(|a| a == mcp::START_ARG);
+            if commands::open_link(app, args) && !background {
                 tray::show_main(app);
             }
         }))
@@ -767,6 +780,7 @@ fn main() {
         .on_window_event(on_window_event)
         .invoke_handler(main_only(tauri::generate_handler![
             commands::vault_status,
+            commands::mcp_exe,
             commands::vault_unlock,
             commands::vault_lock,
             commands::vault_set_mode,
@@ -859,6 +873,8 @@ fn main() {
             commands::layout_preview_stop,
             commands::bandwidth_status,
             commands::bandwidth_apply,
+            commands::frame_timing_status,
+            commands::frame_timing_allow,
             commands::multi_instance_status,
             commands::multi_instance_set,
             commands::multi_instance_take_over,
@@ -946,6 +962,7 @@ fn main() {
             commands::performance_benchmark,
             commands::performance_specs,
             commands::performance_insights,
+            commands::gpu_adapters,
             commands::insight_dismiss,
             commands::settings_get,
             commands::settings_set,
@@ -956,6 +973,14 @@ fn main() {
             commands::remote_pair_approve,
             commands::remote_device_revoke,
             commands::security_events,
+            commands::tuner_status,
+            commands::tuner_log,
+            commands::tuner_forget,
+            commands::tuner_check,
+            commands::tuner_ramp_start,
+            commands::tuner_stop,
+            commands::tuner_suggestion,
+            commands::tuner_pick_remove,
             commands::self_verify,
             commands::network_ledger,
             commands::remote_device_update,

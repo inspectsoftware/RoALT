@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use crate::App;
 use crate::error::{AppError, Result};
-use crate::model::{FlagScope, LaunchInfo, LaunchTarget};
+use crate::instances::tuner::TunerPick;
+use crate::model::{FlagScope, FpsSource, Gpu, LaunchInfo, LaunchTarget, TunerMode};
 use crate::roblox_api::Client;
 use crate::roblox_api::types::{ShareLinkResolution, ShareLinkV2, ShareTarget};
 use crate::vault::{Secret, cookie_aad};
@@ -110,7 +111,7 @@ fn args_for(s: &App, account_id: i64) -> Result<Vec<String>> {
     launch_args(&own.map_or_else(|| s.db.settings().map(|v| v.launch_args), Ok)?)
 }
 
-pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Option<u32>) -> Result<LaunchInfo> {
+pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Option<u32>, pick: Option<TunerPick>) -> Result<LaunchInfo> {
     let held = client_settings::LOCK.lock().await;
     let cookie = account_cookie(s, account_id)?;
     let (exe, production, self_updates) = update::launch_client(s).await?;
@@ -118,11 +119,21 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
     let (join, warning) = resolve(&s.api, account_id, &cookie, target).await?;
     let (join, warning) = through_start_place(&s.api, account_id, &cookie, join, warning).await;
     let rules = s.db.game_rules()?;
+    let global = s.db.settings()?;
+    let tuned = global.tuner.mode != TunerMode::Off;
     let universe_id = match join.place_id() {
-        Some(place_id) if !rules.is_empty() => universe_of(&s.api, place_id).await.inspect_err(|e| log::info!("game of place {place_id} unknown, no game rule: {e}")).ok().flatten(),
+        Some(place_id) if wants_universe(!rules.is_empty(), tuned, || s.tuner.has_picks(s)) => {
+            universe_of(&s.api, place_id).await.inspect_err(|e| log::info!("game of place {place_id} unknown, no game rule or Tuner pick: {e}")).ok().flatten()
+        }
         _ => None,
     };
-    let (exe, mods_skipped) = tokio::task::block_in_place(|| crate::mods::runtime::prepare(s, exe, self_updates));
+    let account = s.db.effective(account_id)?;
+    let rule = universe_id.and_then(|u| rules.get(&u)).map(|r| &r.profile);
+    let settings = crate::performance::layered(&global, rule, account.profile.as_ref());
+    let stored = universe_id.filter(|_| tuned).and_then(|u| s.tuner.launch_pick(s, u));
+    let pick = tuner_layer(pick, stored, account.full_quality || s.db.main_account()? == Some(account_id));
+    let gpu = picked_gpu(settings.gpu, pick.gpu.filter(|_| crate::instances::gpu::pair().is_some()));
+    let (exe, mods_skipped) = tokio::task::block_in_place(|| crate::mods::runtime::prepare(s, exe, self_updates, gpu));
     let warning = match (warning, mods_skipped) {
         (w, None) => w,
         (None, Some(m)) => Some(tr!("Modpacks weren't applied: {why}", why = m)),
@@ -138,19 +149,22 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
     let ticket = s.api.authentication_ticket(account_id, &account_cookie(s, account_id)?, assertion.as_ref()).await?;
     let (browser_tracker_id, started_at) = (uri::new_browser_tracker_id(), crate::commands::now_ms());
     let place = uri::PlaceLaunch { join: &join, browser_tracker_id, join_attempt_id: Uuid::new_v4() };
-    let global = s.db.settings()?;
-    let account = s.db.effective(account_id)?;
-    let rule = universe_id.and_then(|u| rules.get(&u)).map(|r| &r.profile);
-    let settings = crate::performance::layered(&global, rule, account.profile.as_ref());
     let own_cap = s.db.account(account_id)?.fps_cap;
-    let fps = fps_cap
-        .or(own_cap)
-        .or(account.profile.as_ref().and_then(|p| p.fps_cap))
-        .or(rule.and_then(|p| p.fps_cap))
-        .or(account.fps_cap)
-        .unwrap_or(global.fps_cap);
+    let (fps, fps_source) = fps_layers(
+        [
+            (FpsSource::Explicit, fps_cap),
+            (FpsSource::Own, own_cap),
+            (FpsSource::Profile, account.profile.as_ref().and_then(|p| p.fps_cap)),
+            (FpsSource::Rule, rule.and_then(|p| p.fps_cap)),
+            (FpsSource::Group, account.fps_cap),
+        ],
+        global.fps_cap,
+    );
+    let (fps, fps_source) = picked_fps(fps, fps_source, pick.fps_cap);
     let full_quality = account.full_quality;
     let undo = client_settings::apply(&s.db, fps, settings.low_graphics && !full_quality);
+    let (fps_in_force, fps_source) =
+        if fps > 0 && undo.is_some() { (Some(u16::try_from(fps).unwrap_or(u16::MAX)), fps_source) } else { (None, FpsSource::Roblox) };
     let lighter = (settings.lighter_rendering && !full_quality).then_some(&settings.render_flags);
     let custom = match settings.custom_flags_scope {
         FlagScope::Global => &settings.custom_flags,
@@ -221,9 +235,39 @@ pub async fn launch(s: &App, account_id: i64, target: &LaunchTarget, fps_cap: Op
         via_bootstrapper: exe.bootstrapper,
         warning,
         fps_cap,
+        fps_in_force,
+        fps_source,
         pid_start: Some(pid_start),
         universe_id,
+        gpu: crate::mods::lanes::of(&exe.path),
     })
+}
+
+fn wants_universe(rules: bool, tuned: bool, picks: impl FnOnce() -> bool) -> bool {
+    rules || (tuned && picks())
+}
+
+fn tuner_layer(asked: Option<TunerPick>, stored: Option<TunerPick>, excluded: bool) -> TunerPick {
+    if excluded { TunerPick::default() } else { asked.or(stored).unwrap_or_default() }
+}
+
+fn picked_fps(fps: u32, source: FpsSource, pick: Option<u16>) -> (u32, FpsSource) {
+    match pick.filter(|&p| p > 0 && fps == 0) {
+        Some(p) => (u32::from(p), FpsSource::Tuner),
+        None => (fps, source),
+    }
+}
+
+fn picked_gpu(layered: Gpu, pick: Option<Gpu>) -> Gpu {
+    match (layered, pick) {
+        (Gpu::Auto, Some(p)) => p,
+        _ => layered,
+    }
+}
+
+fn fps_layers(layers: [(FpsSource, Option<u32>); 5], global: u32) -> (u32, FpsSource) {
+    let (fps, source) = layers.into_iter().find_map(|(source, fps)| Some((fps?, source))).unwrap_or((global, FpsSource::Global));
+    (fps, if fps == 0 { FpsSource::Roblox } else { source })
 }
 
 pub async fn launch_check(s: &App, account_id: i64, target: &LaunchTarget) -> Result<()> {
@@ -350,6 +394,11 @@ async fn start_place_instead(api: &Client, account_id: i64, cookie: &Secret, pla
 
 static UNIVERSE_OF: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, Option<i64>>>> = std::sync::LazyLock::new(Default::default);
 
+/// The game of `place_id` when it was looked up before.
+pub(crate) fn known_universe(place_id: i64) -> Option<i64> {
+    UNIVERSE_OF.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&place_id).copied().flatten()
+}
+
 pub(crate) async fn universe_of(api: &Client, place_id: i64) -> Result<Option<i64>> {
     let cache = || UNIVERSE_OF.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(known) = cache().get(&place_id) {
@@ -398,7 +447,70 @@ fn no_longer_valid() -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::launch_args;
+    use super::{FpsSource, Gpu, TunerPick, fps_layers, launch_args, picked_fps, picked_gpu, tuner_layer, wants_universe};
+
+    #[test]
+    fn the_strongest_set_fps_layer_wins() {
+        use FpsSource::*;
+        let all = [Explicit, Own, Profile, Rule, Group];
+        for (i, source) in all.into_iter().enumerate() {
+            let layers = std::array::from_fn(|k| (all[k], (k >= i).then_some(10 * (k as u32 + 1))));
+            assert_eq!(fps_layers(layers, 60), (10 * (i as u32 + 1), source), "{source:?} beats every weaker layer");
+        }
+        assert_eq!(fps_layers(all.map(|s| (s, None)), 60), (60, Global));
+        assert_eq!(fps_layers(all.map(|s| (s, None)), 0), (0, Roblox), "nothing set keeps Roblox's own setting");
+        let off = [(Explicit, None), (Own, Some(0)), (Profile, Some(30)), (Rule, None), (Group, Some(20))];
+        assert_eq!(fps_layers(off, 60), (0, Roblox), "an own 0 still wins and means Roblox's setting");
+    }
+
+    #[test]
+    fn a_tuner_pick_fills_only_knobs_the_user_left_unset() {
+        use FpsSource::*;
+        let all = [Explicit, Own, Profile, Rule, Group];
+        assert_eq!(picked_fps(0, Roblox, Some(20)), (20, Tuner), "every layer, global included, left it unset");
+        assert_eq!(picked_fps(60, Global, Some(20)), (60, Global), "a global cap beats the pick");
+        for source in all {
+            assert_eq!(picked_fps(30, source, Some(10)), (30, source), "{source:?} beats the pick");
+        }
+        assert_eq!(picked_fps(0, Roblox, None), (0, Roblox));
+        assert_eq!(picked_fps(0, Roblox, Some(0)), (0, Roblox));
+        assert_eq!(picked_gpu(Gpu::Auto, Some(Gpu::PowerSaving)), Gpu::PowerSaving);
+        assert_eq!(picked_gpu(Gpu::HighPerformance, Some(Gpu::PowerSaving)), Gpu::HighPerformance, "a chosen card is kept");
+        assert_eq!(picked_gpu(Gpu::Auto, None), Gpu::Auto);
+    }
+
+    fn launched(explicit: Option<u32>, own: Option<u32>, global: u32, asked: Option<TunerPick>, stored: Option<TunerPick>, excluded: bool) -> (u32, FpsSource) {
+        use FpsSource::*;
+        let (fps, source) = fps_layers([(Explicit, explicit), (Own, own), (Profile, None), (Rule, None), (Group, None)], global);
+        picked_fps(fps, source, tuner_layer(asked, stored, excluded).fps_cap)
+    }
+
+    #[test]
+    fn a_kept_pick_fills_in_after_every_user_layer_and_never_for_main_or_full_quality() {
+        let stored = Some(TunerPick { fps_cap: Some(20), gpu: Some(Gpu::PowerSaving) });
+        let asked = Some(TunerPick { fps_cap: Some(60), gpu: None });
+        assert_eq!(launched(None, None, 0, None, stored, false), (20, FpsSource::Tuner));
+        assert_eq!(launched(None, None, 30, None, stored, false), (30, FpsSource::Global), "the Balanced preset's global 30 beats the pick");
+        assert_eq!(launched(None, Some(45), 0, None, stored, false), (45, FpsSource::Own));
+        assert_eq!(launched(Some(50), None, 0, None, stored, false), (50, FpsSource::Explicit));
+        assert_eq!(launched(None, Some(0), 0, None, stored, false), (20, FpsSource::Tuner), "an own 0 is Roblox's setting, which is unset");
+        assert_eq!(launched(None, None, 0, None, stored, true), (0, FpsSource::Roblox), "MAIN and full-quality accounts get no pick");
+        assert_eq!(launched(None, None, 0, asked, stored, false), (60, FpsSource::Tuner), "Find my limit's own step asks first");
+        assert_eq!(tuner_layer(asked, stored, true), TunerPick::default());
+        assert_eq!(picked_gpu(Gpu::Auto, tuner_layer(None, stored, false).gpu), Gpu::PowerSaving);
+        assert_eq!(picked_gpu(Gpu::HighPerformance, tuner_layer(None, stored, false).gpu), Gpu::HighPerformance);
+        assert_eq!(picked_gpu(Gpu::Auto, tuner_layer(None, stored, true).gpu), Gpu::Auto);
+    }
+
+    #[test]
+    fn a_rejoin_of_a_picked_alt_looks_its_game_up_and_resolves_to_the_tuner_again() {
+        assert!(wants_universe(false, true, || true), "picks alone, in Auto or Watch, look the game up");
+        assert!(!wants_universe(false, false, || true), "with the Tuner off, picks don't");
+        assert!(!wants_universe(false, true, || false));
+        assert!(wants_universe(true, false, || false), "game rules always do");
+        let stored = Some(TunerPick { fps_cap: Some(20), gpu: None });
+        assert_eq!(launched(None, None, 0, None, stored, false), (20, FpsSource::Tuner));
+    }
 
     #[tokio::test]
     async fn a_known_places_game_comes_from_the_cache() {

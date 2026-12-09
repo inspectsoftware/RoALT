@@ -2,7 +2,7 @@ import type { Entry } from "../settings/registry";
 import { RANGES } from "../../ui/ranges";
 
 const events = { view: "discord", group: "discord.events" } as const;
-const ev = (key: "launch" | "crash" | "hang" | "disconnect" | "restart" | "memRestart" | "breaker" | "batchDone" | "signIn" | "throttle" | "update" | "pc" | "vault", label: Entry["label"], hint: Entry["label"]): Entry => ({
+const ev = (key: "launch" | "crash" | "hang" | "disconnect" | "restart" | "memRestart" | "breaker" | "batchDone" | "signIn" | "throttle" | "update" | "pc" | "vault" | "tuner", label: Entry["label"], hint: Entry["label"]): Entry => ({
   id: `ev.${key}`,
   place: events,
   label,
@@ -92,6 +92,7 @@ export const DISCORD_ENTRIES: readonly Entry[] = [
   ev("update", "discord.evUpdate", "discord.evUpdateHint"),
   ev("pc", "discord.evPc", "discord.evPcHint"),
   ev("vault", "discord.evVault", "discord.evVaultHint"),
+  ev("tuner", "discord.evTuner", "discord.evTunerHint"),
   {
     id: "statusSummary", place: events, label: "discord.statusSummary", hint: "discord.statusSummaryHint", field: "discord.statusEveryMin",
     control: { kind: "offOrValue", ...RANGES.statusEveryMin, unit: "settings.unit.minutes", short: "settings.unit.min" }, aliases: ["report", "ram", "cpu"],

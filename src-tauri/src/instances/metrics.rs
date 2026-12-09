@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, HANDLE};
@@ -38,14 +38,15 @@ struct Last {
 }
 
 type SystemSample = (Instant, SystemUsage, (u64, u64));
+type OwnSample = (Instant, HashMap<(u32, u64), u64>, OwnUsage);
 
 pub struct Sampler {
     last: Mutex<HashMap<String, Last>>,
     cache: Mutex<Option<(Instant, Vec<ClientMetrics>)>>,
     gpu: Mutex<Option<Option<Gpu>>>,
-    gpu_read: Mutex<Option<(Instant, Usage)>>,
+    gpu_read: Mutex<Option<(Instant, Arc<Usage>)>>,
     system: Mutex<Option<SystemSample>>,
-    own: Mutex<Option<(Instant, HashMap<(u32, u64), u64>, OwnUsage)>>,
+    own: Mutex<Option<OwnSample>>,
 }
 
 impl Sampler {
@@ -108,25 +109,16 @@ impl Sampler {
         let cores = cores();
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         last.retain(|id, _| clients.iter().any(|c| c.0 == *id));
-        let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-        let gpu = gpu.get_or_insert_with(Gpu::open);
         let began = Instant::now();
-        let mut gpu_read = self.gpu_read.lock().unwrap_or_else(|e| e.into_inner());
         let known = |u: &Usage| u.pct.as_ref().is_some_and(|m| clients.iter().all(|c| m.contains_key(&c.1)));
-        if !gpu_read.as_ref().is_some_and(|(at, u)| at.elapsed() < if known(u) { GPU_CACHE } else { CACHE }) {
-            let usage = match gpu {
-                Some(g) => g.read(),
-                None => Usage { pct: None, mem_mb: None },
-            };
-            *gpu_read = Some((Instant::now(), usage));
-        }
-        let usage = &gpu_read.as_ref().expect("read above").1;
+        let usage = self.gpu_usage(|u| if known(u) { GPU_CACHE } else { CACHE });
         let now = Instant::now();
         // A process using nothing has no counter instance.
         let of = |m: &Option<HashMap<u32, f64>>, pid: u32| m.as_ref().map(|m| m.get(&pid).copied().unwrap_or(0.0));
         let mut out = Vec::new();
         for (id, pid, t0, _) in clients {
             let Some(r) = read(*pid, *t0) else { continue };
+            let fps = super::frames::stats(*pid);
             let prev = last.get(id).filter(|l| l.t0 == *t0);
             let secs = prev.map(|l| now.duration_since(l.at).as_secs_f64()).filter(|&s| s > 0.0);
             let rate = |f: fn(&Reading) -> u64| prev.zip(secs).map(|(l, s)| f(&r).saturating_sub(f(&l.r)) as f64 / s);
@@ -141,6 +133,9 @@ impl Sampler {
                 write_bps: rate(|r| r.write),
                 gpu_pct: of(&usage.pct, *pid).map(|p| p.min(100.0)),
                 gpu_mem_mb: of(&usage.mem_mb, *pid),
+                fps: fps.map(|f| f.avg),
+                fps_low: fps.map(|f| f.low),
+                frame_why: None,
             });
             last.insert(id.clone(), Last { at: now, t0: *t0, r });
         }
@@ -148,6 +143,25 @@ impl Sampler {
         log::debug!("metrics: {} clients read in {read:?}", clients.len());
         *cache = Some((began + ttl(read), out.clone()));
         out
+    }
+
+    /// GPU use from the one shared query, collected again when the last collection is `max_age` old or older.
+    pub fn gpu_fresh(&self, max_age: Duration) -> Arc<Usage> {
+        self.gpu_usage(|_| max_age)
+    }
+
+    fn gpu_usage(&self, max_age: impl Fn(&Usage) -> Duration) -> Arc<Usage> {
+        let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = gpu.get_or_insert_with(Gpu::open);
+        let mut read = self.gpu_read.lock().unwrap_or_else(|e| e.into_inner());
+        match read.as_ref() {
+            Some((at, usage)) if at.elapsed() < max_age(usage) => usage.clone(),
+            _ => {
+                let usage = Arc::new(gpu.as_ref().map(Gpu::read).unwrap_or_default());
+                *read = Some((Instant::now(), usage.clone()));
+                usage
+            }
+        }
     }
 }
 

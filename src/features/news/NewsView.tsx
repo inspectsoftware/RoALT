@@ -11,13 +11,12 @@ import { ago } from "../accounts/shared";
 import { SPONSOR_LINK } from "../donate/links";
 import { jumpTo } from "../settings/jumpTo";
 import { useUpdateInstall, useUpdateOffer } from "../settings/UpdateBanner";
-import { markRead, useNewsFeed, type FeedItem } from "./news";
+import { markRead, openItem, SOURCE_KEY, useNewsFeed, type FeedItem } from "./news";
 import { releaseNotes } from "./notes";
 import "./news.css";
 
 type Source = FeedItem["source"];
 const SOURCES: Source[] = ["roalt", "devforum", "newsroom", "client"];
-const LABEL = { roalt: "news.src.roalt", devforum: "news.src.devforum", newsroom: "news.src.newsroom", client: "news.src.client" } as const;
 const SHORT = 6;
 const DAY = 24 * 60 * 60_000;
 let leaving = 0;
@@ -28,11 +27,6 @@ function when(published: string, now: number) {
   if (Number.isNaN(ms)) return "";
   if (/^\d{4}-\d{2}$/.test(published)) return fmtDate(ms, { month: "long", year: "numeric", timeZone: "UTC" });
   return now - ms < 7 * DAY ? ago(ms, now) : fmtDate(ms, { day: "numeric", month: "short", year: "numeric" });
-}
-
-function open(item: FeedItem) {
-  markRead([item.id]);
-  if (item.url) openUrl(item.url).catch(toastError);
 }
 
 function Lead({ item, now }: { item: FeedItem; now: number }) {
@@ -53,7 +47,7 @@ function Lead({ item, now }: { item: FeedItem; now: number }) {
     <article className="panel news-lead" aria-labelledby="news-lead-title">
       <p className="news-meta">
         {item.unread && <span className="news-dot" role="img" aria-label={t("news.unread")} />}
-        <b>{t(LABEL.roalt)}</b>
+        <b>{t(SOURCE_KEY.roalt)}</b>
         <span>{when(item.published, now)}</span>
       </p>
       <h2 id="news-lead-title">{item.title}</h2>
@@ -82,7 +76,7 @@ function Lead({ item, now }: { item: FeedItem; now: number }) {
             {all ? t("news.fewerNotes") : t("news.allNotes")}
           </Button>
         )}
-        <Button size="md" variant="ghost" iconEnd="external" onClick={() => open(item)}>
+        <Button size="md" variant="ghost" iconEnd="external" onClick={() => openItem(item)}>
           {t("news.releasePage")}
         </Button>
       </div>
@@ -110,7 +104,7 @@ function Row({ item, now }: { item: FeedItem; now: number }) {
       <span className="news-dot" data-on={item.unread || undefined} role={item.unread ? "img" : undefined} aria-label={item.unread ? t("news.unread") : undefined} />
       <span className="min-w-0 flex flex-col gap-1">
         <span className="news-meta">
-          <b>{t(LABEL[item.source])}</b>
+          <b>{t(SOURCE_KEY[item.source])}</b>
           <span>{when(item.published, now)}</span>
         </span>
         <span className="news-title">{item.title}</span>
@@ -120,7 +114,7 @@ function Row({ item, now }: { item: FeedItem; now: number }) {
   );
   if (!item.url) return <div className="news-row" data-unread={item.unread || undefined}>{body}</div>;
   return (
-    <button type="button" className="news-row" data-unread={item.unread || undefined} data-tip={t("news.open")} onClick={() => open(item)}>
+    <button type="button" className="news-row" data-unread={item.unread || undefined} data-tip={t("news.open")} onClick={() => openItem(item)}>
       {body}
     </button>
   );
@@ -161,7 +155,7 @@ export function NewsView() {
   const feed = items.filter((i) => i !== lead && (filter === "all" || i.source === filter));
   const count = (s: Source | "all") => items.filter((i) => i.unread && (s === "all" || i.source === s)).length || undefined;
   const sources = SOURCES.filter((s) => items.some((i) => i.source === s));
-  const down = failed.map((s) => t(LABEL[s]));
+  const down = failed.map((s) => t(SOURCE_KEY[s]));
 
   return (
     <section aria-labelledby="news-title" className="flex flex-col gap-5 min-w-0">
@@ -197,7 +191,7 @@ export function NewsView() {
             <div className="news-filters" role="group" aria-label={t("news.sources")}>
               <Chip small pressed={filter === "all"} count={count("all")} onClick={() => setFilter("all")}>{t("news.all")}</Chip>
               {sources.map((s) => (
-                <Chip key={s} small pressed={filter === s} count={count(s)} onClick={() => setFilter(s)}>{t(LABEL[s])}</Chip>
+                <Chip key={s} small pressed={filter === s} count={count(s)} onClick={() => setFilter(s)}>{t(SOURCE_KEY[s])}</Chip>
               ))}
             </div>
           )}

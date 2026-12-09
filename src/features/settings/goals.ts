@@ -11,7 +11,7 @@ const LISTED: readonly Goal[] = [
   },
   {
     id: "online", icon: "refresh", title: "settings.goal.online", say: "settings.goal.onlineSay",
-    start: ["autoRejoin", "autoRestart", "antiAfk"], tune: ["closeToTray", "breaker", "restartEvery", "closeAfter", "memRestart", "signInWatch", "refreshSessions", "stayAwake", "stuckDetect"], links: ["acct.bringBack", "acct.sameServer", "client.antiAfk"],
+    start: ["autoRejoin", "autoRestart", "antiAfk"], tune: ["closeToTray", "breaker", "restartEvery", "closeAfter", "memRestart", "signInWatch", "refreshSessions", "stayAwake", "stuckDetect", "mcp"], links: ["acct.bringBack", "acct.sameServer", "client.antiAfk"],
     end: ["remote"],
   },
   { id: "stop", icon: "stop", title: "settings.goal.stop", say: "settings.goal.stopSay", start: ["panic"], tune: ["closeGrace", "shutdown", "closeAt"], links: [] },
@@ -23,9 +23,9 @@ const LISTED: readonly Goal[] = [
     id: "lighter", icon: "gauge", title: "settings.goal.lighter", say: "settings.goal.lighterSay",
     top: ["presets", "bench", "windows"],
     start: ["fpsCap", "lowGraphics", "minimize", "mute"],
-    tune: ["lighterRendering", "customFlags", "tinyOnLaunch", "adaptive", "fairCap", "loadShield", "spread", "trim", "memThrottle", "memPressureClose", "previewFps", "bandwidth"],
+    tune: ["tuner", "lighterRendering", "customFlags", "gpu", "tinyOnLaunch", "adaptive", "fairCap", "loadShield", "spread", "trim", "memThrottle", "memPressureClose", "previewFps", "frameTiming", "bandwidth"],
     end: ["share", "gameRules"],
-    links: [],
+    links: ["ev.tuner"],
   },
   {
     id: "look", icon: "palette", title: "settings.goal.look", say: "settings.goal.lookSay",

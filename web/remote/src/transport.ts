@@ -810,6 +810,7 @@ export class RemoteManager {
             windowsLocked: ev.windowsLocked,
             vaultLocked: ev.vaultLocked,
             shutdownAt: ev.shutdownAt,
+            tuner: ev.tuner,
           };
         }
         break;

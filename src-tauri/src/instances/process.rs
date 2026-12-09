@@ -26,13 +26,14 @@ use super::multi::UnicodeString;
 use crate::error::{AppError, Result};
 
 const CLIENT_EXE: &str = "RobloxPlayerBeta.exe";
+const STUDIO_EXE: &str = "RobloxStudioBeta.exe";
 const INSTALLER_EXE: &str = "RobloxPlayerInstaller.exe";
 const TRAY_ARG: &str = "--launch-to-tray";
 const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut std::ffi::c_void, len: u32, ret_len: *mut u32) -> i32;
+    pub(super) fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut std::ffi::c_void, len: u32, ret_len: *mut u32) -> i32;
 }
 // 1601-01-01 (FILETIME's epoch) to 1970-01-01, in 100 ns ticks.
 const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
@@ -47,6 +48,18 @@ pub struct ProcInfo {
 
 pub fn roblox_processes() -> Vec<ProcInfo> {
     named(CLIENT_EXE)
+}
+
+pub fn roblox_and_studio_pids() -> Option<std::collections::HashSet<u32>> {
+    let mut out = std::collections::HashSet::new();
+    each_process(|e| {
+        if is_named(&e.szExeFile, CLIENT_EXE) || is_named(&e.szExeFile, STUDIO_EXE) {
+            out.insert(e.th32ProcessID);
+        }
+        ControlFlow::Continue(())
+    })
+    .ok()?;
+    Some(out)
 }
 
 pub fn unreadable_roblox_pids() -> Vec<u32> {

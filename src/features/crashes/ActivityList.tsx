@@ -10,6 +10,7 @@ import { Select } from "../../ui/Field";
 import { accountName, ago, Avatar } from "../accounts/shared";
 import { Problem } from "../browse/Native";
 import { exportCsv } from "./exportCsv";
+import { tunedActivity } from "../dashboard/home/decisionText";
 import { ACTIVITY_KINDS, CRASH_KINDS } from "./kinds";
 
 const PAGE = 100;
@@ -19,6 +20,8 @@ const detailOf = (e: ActivityEvent) => {
   if (e.kind === "held") return t(e.detail === "on" ? "common.on" : "common.off");
   if (e.kind === "closed" && e.detail === "timer") return t("activity.closedTimer");
   if (e.kind === "closed" && e.detail === "memory") return t("activity.closedMemory");
+  if (e.kind === "closed" && e.detail === "tuner") return t("activity.closedTuner");
+  if (e.kind === "tuned") return tunedActivity(e.detail).map((l) => t(l.key, l.params)).join(" · ") || e.detail;
   return e.detail;
 };
 

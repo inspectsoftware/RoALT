@@ -1,11 +1,15 @@
 import { useSyncExternalStore } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { NewsItem, NewsSource } from "../../api";
 import { useNews, useRobloxClient, useSettings } from "../../data";
 import { t } from "../../i18n";
 import { signal } from "../../ui/signal";
 import { json, readStored, writeStored } from "../../ui/stored";
+import { toastError } from "../../ui/Toast";
 
 export type FeedItem = Omit<NewsItem, "source" | "url"> & { source: NewsSource | "client"; url: string | null; unread: boolean };
+
+export const SOURCE_KEY = { roalt: "news.src.roalt", devforum: "news.src.devforum", newsroom: "news.src.newsroom", client: "news.src.client" } as const;
 
 const SEEN = "roalt.newsSeen";
 const KEEP = 400;
@@ -25,6 +29,11 @@ export function markRead(ids: string[]) {
   seenSet = new Set(seen);
   writeStored(SEEN, JSON.stringify(seen));
   notify();
+}
+
+export function openItem(item: FeedItem) {
+  markRead([item.id]);
+  if (item.url) openUrl(item.url).catch(toastError);
 }
 
 const useSeen = () => useSyncExternalStore(subscribe, () => seenSet);

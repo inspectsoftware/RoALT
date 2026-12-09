@@ -8,5 +8,6 @@ import type { RemoteGroup } from "./RemoteGroup";
 import type { RemoteInstance } from "./RemoteInstance";
 import type { RemoteRole } from "./RemoteRole";
 import type { SystemUsage } from "./SystemUsage";
+import type { TunerBrief } from "./TunerBrief";
 
-export type RemoteSnapshot = { pcName: string, appVersion: string, role: RemoteRole, vaultLocked: boolean, windowsLocked: boolean, accounts: Array<RemoteAccount>, groups: Array<RemoteGroup>, favourites: Array<RemoteFavourite>, instances: Array<RemoteInstance>, metrics: Array<ClientMetrics>, systemUsage: SystemUsage | null, bulkProgress: RemoteBulk | null, shutdownAt: number | null, crashes: Array<RemoteCrash>, };
+export type RemoteSnapshot = { pcName: string, appVersion: string, role: RemoteRole, vaultLocked: boolean, windowsLocked: boolean, accounts: Array<RemoteAccount>, groups: Array<RemoteGroup>, favourites: Array<RemoteFavourite>, instances: Array<RemoteInstance>, metrics: Array<ClientMetrics>, systemUsage: SystemUsage | null, bulkProgress: RemoteBulk | null, shutdownAt: number | null, crashes: Array<RemoteCrash>, tuner: TunerBrief | null, };

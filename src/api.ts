@@ -17,6 +17,11 @@ import type { BandwidthStatus } from "./bindings/BandwidthStatus";
 import type { BulkProgress } from "./bindings/BulkProgress";
 import type { BulkRequest } from "./bindings/BulkRequest";
 import type { ClientMetrics } from "./bindings/ClientMetrics";
+import type { FrameTiming } from "./bindings/FrameTiming";
+import type { RampPlan } from "./bindings/RampPlan";
+import type { SuggestionChoice } from "./bindings/SuggestionChoice";
+import type { TunerDecision } from "./bindings/TunerDecision";
+import type { TunerStatus } from "./bindings/TunerStatus";
 import type { SystemUsage } from "./bindings/SystemUsage";
 import type { OwnUsage } from "./bindings/OwnUsage";
 import type { Profile } from "./bindings/Profile";
@@ -24,6 +29,7 @@ import type { GameRule } from "./bindings/GameRule";
 import type { Benchmark } from "./bindings/Benchmark";
 import type { Specs } from "./bindings/Specs";
 import type { Insight } from "./bindings/Insight";
+import type { GpuAdapter } from "./bindings/GpuAdapter";
 import type { ServerVisit } from "./bindings/ServerVisit";
 import type { PlayedServer } from "./bindings/PlayedServer";
 import type { ConflictPolicy } from "./bindings/ConflictPolicy";
@@ -97,12 +103,13 @@ import type { RemoteStatus } from "./bindings/RemoteStatus";
 export type {
   AccountInfo, AccountPresence, Headshot,
   Favourite, JoinCandidate, LaunchInfo, LaunchTarget, ParsedInput, UserRef,
-  ActivityEvent, BandwidthStatus, ClientMetrics, OwnUsage, Crash, Insight, DiscordStatus, Instance, MultiInstanceStatus, BulkProgress, BulkRequest, ServerOrder, ServerPage, GameInfo, PrivateServerPage, RobloxClient, RobloxLauncher,
+  ActivityEvent, BandwidthStatus, ClientMetrics, FrameTiming, OwnUsage, Crash, Insight, DiscordStatus, Instance, MultiInstanceStatus, BulkProgress, BulkRequest, ServerOrder, ServerPage, GameInfo, PrivateServerPage, RobloxClient, RobloxLauncher,
   AccountPatch, AccountSummary, ConflictPolicy, ErrorPayload, Group,
   ImportReport, InstallProgress, Settings, SettingsPatch, VaultMode, VaultStatus,
   RemoteDevice, RemotePairPending, RemotePairSession, RemoteRole, RemoteState,
 };
 export type { AccountStatus } from "./bindings/AccountStatus";
+export type { McpAccess } from "./bindings/McpAccess";
 export type { NewsItem } from "./bindings/NewsItem";
 export type { NewsSource } from "./bindings/NewsSource";
 export type { Profile } from "./bindings/Profile";
@@ -265,6 +272,8 @@ export const api = {
   preflight: () => invoke<Check[]>("preflight"),
   bandwidthStatus: () => invoke<BandwidthStatus>("bandwidth_status"),
   bandwidthApply: (kbps: number) => invoke<BandwidthStatus>("bandwidth_apply", { kbps }),
+  frameTimingStatus: () => invoke<FrameTiming>("frame_timing_status"),
+  frameTimingAllow: () => invoke<FrameTiming>("frame_timing_allow"),
   multiInstanceStatus: () => invoke<MultiInstanceStatus>("multi_instance_status"),
   multiInstanceSet: (enabled: boolean) => invoke<MultiInstanceStatus>("multi_instance_set", { enabled }),
   multiInstanceTakeOver: () => invoke<MultiInstanceStatus>("multi_instance_take_over"),
@@ -275,6 +284,14 @@ export const api = {
   crashesList: () => invoke<Crash[]>("crashes_list"),
   activityList: () => invoke<ActivityEvent[]>("activity_list", { since: null }),
   securityEvents: () => invoke<SecurityEvent[]>("security_events"),
+  tunerStatus: () => invoke<TunerStatus>("tuner_status"),
+  tunerLog: (beforeId: number | null, limit: number) => invoke<TunerDecision[]>("tuner_log", { beforeId, limit }),
+  tunerForget: () => invoke<void>("tuner_forget"),
+  tunerCheck: () => invoke<void>("tuner_check"),
+  tunerRampStart: (plan: RampPlan) => invoke<void>("tuner_ramp_start", { plan }),
+  tunerStop: () => invoke<void>("tuner_stop"),
+  tunerSuggestion: (id: string, choice: SuggestionChoice) => invoke<void>("tuner_suggestion", { id, choice }),
+  tunerPickRemove: (universeId: number) => invoke<void>("tuner_pick_remove", { universeId }),
   selfVerify: (online: boolean) => invoke<CopyCheck>("self_verify", { online }),
   networkLedger: () => invoke<HostUse[]>("network_ledger"),
   diagnosticsText: () => invoke<string>("diagnostics_text"),
@@ -324,6 +341,7 @@ export const api = {
   performanceSpecs: () => invoke<Specs>("performance_specs"),
   performanceInsights: () => invoke<Insight[]>("performance_insights"),
   insightDismiss: (key: string) => invoke<void>("insight_dismiss", { key }),
+  gpuAdapters: () => invoke<GpuAdapter[]>("gpu_adapters"),
   osChecks: () => invoke<OsCheck[]>("os_checks"),
   osFix: (id: OsCheckId, undo: boolean) => invoke<OsCheck[]>("os_fix", { id, undo }),
   backupExport: (path: string, password: string, currentPassword?: string) =>
@@ -359,6 +377,7 @@ export const api = {
   backgroundGet: () => invoke<ArrayBuffer>("background_get"),
   logsClean: () => invoke<LogsCleaned>("logs_clean"),
   browserDataReset: () => invoke<boolean>("browser_data_reset"),
+  mcpExe: () => invoke<string>("mcp_exe"),
   shutdownSchedule: (when: { atMs?: number; inSecs?: number }, closeClients: boolean) =>
     invoke<number | null>("shutdown_schedule", { atMs: when.atMs ?? null, inSecs: when.inSecs ?? null, closeClients }),
   shutdownCancel: () => invoke<number | null>("shutdown_cancel"),
@@ -402,6 +421,8 @@ export const events = {
   onRobloxInstall: (f: (p: InstallProgress) => void): Promise<UnlistenFn> => listen<InstallProgress>("roblox://install", (e) => f(e.payload)),
   onNetwork: (f: (n: NetworkStatus) => void): Promise<UnlistenFn> => listen<NetworkStatus>("app://network", (e) => f(e.payload)),
   onRemoteChanged: (f: () => void): Promise<UnlistenFn> => listen("remote://changed", f),
+  onTunerChanged: (f: () => void): Promise<UnlistenFn> => listen("tuner://changed", f),
+  onTunerCosts: (f: () => void): Promise<UnlistenFn> => listen("tuner://costs", f),
   onRemotePairing: (f: (e: { outcome: "paired" | "left" | "expired"; label?: string }) => void): Promise<UnlistenFn> =>
     listen<{ outcome: "paired" | "left" | "expired"; label?: string }>("remote://pairing", (e) => f(e.payload)),
 };

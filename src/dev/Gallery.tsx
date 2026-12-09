@@ -97,16 +97,15 @@ export function Gallery() {
     return () => clearInterval(t);
   }, []);
 
-  const leaf = (id: string, icon: "home" | "play" | "accounts" | "globe", label: string) => ({ id, icon, label, current: current === id, onSelect: () => setCurrent(id), shortcut: "Ctrl+1" });
+  const leaf = (id: string, icon: "home" | "play" | "accounts" | "globe" | "terminal", label: string) => ({ id, icon, label, current: current === id, onSelect: () => setCurrent(id), shortcut: "Ctrl+1" });
   const model: IslandModel = {
     label: "Sections",
-    main: [leaf("home", "home", "Home"), leaf("play", "play", "Play"), leaf("browse", "globe", "Browse"), leaf("accounts", "accounts", "Accounts")],
+    main: [leaf("home", "home", "Home"), leaf("play", "play", "Play"), leaf("debug", "terminal", "Debug"), leaf("browse", "globe", "Browse"), leaf("accounts", "accounts", "Accounts")],
     mainOrder: { ids: [], onOrder: () => {} },
     groups: [
       { id: "tools", icon: "tools", label: "More tools", children: [
         { id: "servers", icon: "servers", label: "Servers", current: current === "servers", onSelect: () => setCurrent("servers") },
         { id: "monitor", icon: "monitor", label: "Monitor", current: current === "monitor", onSelect: () => setCurrent("monitor") },
-        { id: "debug", icon: "terminal", label: "Debug", current: current === "debug", onSelect: () => setCurrent("debug") },
       ] },
     ],
     end: [{ id: "settings", icon: "settings", label: "Settings", current: current === "settings", onSelect: () => setCurrent("settings") }],

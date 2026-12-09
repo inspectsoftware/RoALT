@@ -303,6 +303,9 @@
     font-weight: 500;
     white-space: nowrap;
   }
+  .tag[data-tone="busy"] {
+    color: var(--info);
+  }
 
   .cb,
   .radio {

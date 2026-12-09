@@ -140,7 +140,7 @@ fn capped_jpeg(width: u32, height: u32, rgba: &[u8], quality: u8, cap: usize) ->
     std::iter::once(quality).chain([45, 35]).filter(|&q| q <= quality).find_map(|q| encode_rgba_jpeg(width, height, rgba, q).filter(|j| j.len() <= cap))
 }
 
-fn jpeg_of(shot: &Shot, quality: u8) -> Option<Vec<u8>> {
+pub(crate) fn jpeg_of(shot: &Shot, quality: u8) -> Option<Vec<u8>> {
     type BySeqAndQuality = VecDeque<((u32, u8), Option<Vec<u8>>)>;
     static ENCODED: Mutex<BySeqAndQuality> = Mutex::new(VecDeque::new());
     let key = (shot.seq, quality);

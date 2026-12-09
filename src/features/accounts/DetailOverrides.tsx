@@ -2,14 +2,16 @@ import { useState } from "react";
 import type { AccountPatch, AccountSummary } from "../../api";
 import { requestNavigation } from "../../app/navigation";
 import type { ClientPrefs } from "../../bindings/ClientPrefs";
-import { useGroups, useSettings, useUpdateAccount } from "../../data";
+import type { Gpu } from "../../bindings/Gpu";
+import { useGpuAdapters, useGroups, useSettings, useUpdateAccount } from "../../data";
 import { fmtList, t } from "../../i18n";
 import { Disclosure } from "../../ui/Bits";
 import { Button } from "../../ui/Button";
 import { OffOrNumberField, Switch, TextField } from "../../ui/controls";
+import { Select } from "../../ui/Field";
 import { RANGES } from "../../ui/ranges";
 import { FlagsDialog } from "../performance/FlagsDialog";
-import { presetOf } from "../performance/presets";
+import { GPU_LABEL, presetOf } from "../performance/presets";
 import { Row, Section } from "./DetailOverview";
 import { fromGroups } from "./GroupDefaultsDialog";
 
@@ -34,6 +36,8 @@ export function DetailOverrides({ account: a }: { account: AccountSummary }) {
   const [editing, setEditing] = useState(false);
   const count = Object.keys(a.customFlags).length;
   const g = fromGroups(a, useGroups().data ?? []);
+  const twoGpus = !!useGpuAdapters().data?.length;
+  const gpus: { value: Gpu | "default"; label: string }[] = [{ value: "default", label: t("common.default") }, ...(["auto", "powerSaving", "highPerformance"] as const).map((v) => ({ value: v, label: t(GPU_LABEL[v]) }))];
   const given = [
     g.fullQuality && t("accounts.detail.fullQuality"),
     g.allowDisconnect && `${t("accounts.detail.bringBack")}: ${t("common.off")}`,
@@ -97,6 +101,18 @@ export function DetailOverrides({ account: a }: { account: AccountSummary }) {
           onCommit={(launchArgs) => update.mutateAsync({ id: a.id, patch: { launchArgs } })}
         />
       </Section>
+      {twoGpus && (
+        <Section>
+          <Row label={t("settings.gpu")} hint={t("performance.gpuShort")}>
+            <Select
+              aria-label={t("settings.gpu")}
+              value={a.profile?.gpu ?? "default"}
+              options={gpus}
+              onChange={(v) => save({ profile: { ...a.profile, gpu: v === "default" ? undefined : v } })}
+            />
+          </Row>
+        </Section>
+      )}
       {settings?.customFlagsScope === "account" && (
         <Section>
           <Row label={t("flags.title")} hint={t("flags.accountHint")}>

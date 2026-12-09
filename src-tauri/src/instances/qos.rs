@@ -35,7 +35,25 @@ pub fn script(kbps: u32) -> Result<String> {
 }
 
 pub fn apply(kbps: u32) -> Result<()> {
-    let script = script(kbps)?;
+    run_elevated(
+        &script(kbps)?,
+        Refusals {
+            declined: tr!("The bandwidth limit needs admin rights; the prompt was declined."),
+            late: tr!("Windows didn't answer in time; the limit may or may not be set. Apply again to be sure."),
+            refused: |code| tr!("Windows refused the bandwidth limit (PowerShell exit code {code}).", code = code),
+        },
+    )?;
+    log::info!("bandwidth limit set to {kbps} kbit/s");
+    Ok(())
+}
+
+pub struct Refusals {
+    pub declined: String,
+    pub late: String,
+    pub refused: fn(u32) -> String,
+}
+
+pub fn run_elevated(script: &str, refusals: Refusals) -> Result<()> {
     let exe = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let exe = std::path::Path::new(&exe).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
@@ -53,7 +71,7 @@ pub fn apply(kbps: u32) -> Result<()> {
     // SAFETY: `info` is a local with its size set; the strings it points at outlive the call.
     if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
         return Err(if e.code() == ERROR_CANCELLED.to_hresult() {
-            AppError::Invalid(tr!("The bandwidth limit needs admin rights; the prompt was declined."))
+            AppError::Invalid(refusals.declined)
         } else {
             AppError::Internal(tr!("Could not start PowerShell: {why}", why = e.message()))
         });
@@ -67,16 +85,13 @@ pub fn apply(kbps: u32) -> Result<()> {
     // SAFETY: `h` is a live process handle; `code` is a local.
     unsafe {
         if WaitForSingleObject(*h, TIMEOUT.as_millis() as u32) != WAIT_OBJECT_0 {
-            return Err(AppError::Internal(
-                tr!("Windows didn't answer in time; the limit may or may not be set. Apply again to be sure."),
-            ));
+            return Err(AppError::Internal(refusals.late));
         }
         GetExitCodeProcess(*h, &mut code).map_err(|e| AppError::Internal(e.message()))?;
     }
     if code != 0 {
-        return Err(AppError::Internal(tr!("Windows refused the bandwidth limit (PowerShell exit code {code}).", code = code)));
+        return Err(AppError::Internal((refusals.refused)(code)));
     }
-    log::info!("bandwidth limit set to {kbps} kbit/s");
     Ok(())
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { focusManager, MutationCache, QueryClient, type FetchQueryOptions, queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AccountInfo, type AccountPatch, type AccountPresence, type AccountSummary, type AccountValue, type Favourite, type Group, type Headshot, type Settings, type SettingsPatch } from "./api";
 import type { Online } from "./bindings/Online";
+import type { TunerStatus } from "./bindings/TunerStatus";
 import type { View } from "./app/navigation";
 import { maskAccount } from "./features/accounts/mask";
 import { toastError, toastUndo } from "./ui/Toast";
@@ -35,6 +36,9 @@ export const qk = {
   selfHash: ["selfHash"],
   networkLedger: ["networkLedger"],
   bandwidth: ["bandwidth"],
+  frameTiming: ["frameTiming"],
+  tuner: ["tuner"],
+  tunerLog: ["tuner", "log"],
   discord: ["discord"],
   bulk: ["bulk"],
   game: (placeId: number | null) => ["game", placeId],
@@ -51,6 +55,7 @@ export const qk = {
   privateServers: ["privateServers"],
   client: ["client"],
   monitors: ["monitors"],
+  gpuAdapters: ["gpuAdapters"],
   launchers: ["launchers"],
   appUpdate: ["appUpdate"],
   dataDir: ["dataDir"],
@@ -176,6 +181,16 @@ export function useOwnUsage(enabled: boolean) {
   useUsagePoll(enabled);
   return useQuery({ queryKey: qk.own, queryFn: api.ownUsage, enabled, staleTime: 0 });
 }
+const tunerQuery = queryOptions({
+  queryKey: qk.tuner,
+  queryFn: api.tunerStatus,
+  staleTime: 0,
+  refetchInterval: 2000,
+  refetchIntervalInBackground: false,
+  refetchOnWindowFocus: true,
+});
+export const useTuner = () => useQuery(tunerQuery);
+export const useTunerPick = <T,>(select: (s: TunerStatus) => T) => useQuery({ ...tunerQuery, select });
 const multiQuery = queryOptions({
   queryKey: qk.multi,
   queryFn: api.multiInstanceStatus,
@@ -207,6 +222,7 @@ export const useOnline = (enabled: boolean) =>
 const clientQuery = queryOptions({ queryKey: qk.client, queryFn: api.robloxClient });
 export const useRobloxClient = () => useQuery(clientQuery);
 export const useSecurityEvents = () => useQuery({ queryKey: qk.securityEvents, queryFn: api.securityEvents, staleTime: 0 });
+export const useGpuAdapters = () => useQuery({ queryKey: qk.gpuAdapters, queryFn: api.gpuAdapters });
 export const useMonitors = (enabled: boolean) => useQuery({ queryKey: qk.monitors, queryFn: api.monitors, enabled, staleTime: 0 });
 
 let dismissedBulk: string | null = null;

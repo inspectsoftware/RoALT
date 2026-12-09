@@ -1,6 +1,7 @@
 // English counter names work on any Windows language. Utilization is a rate: it has values from the second collection on.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
@@ -8,11 +9,24 @@ use windows::Win32::System::Performance::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::model::GpuAdapter;
+
 const OK: u32 = 0;
 const MB: f64 = 1024.0 * 1024.0;
 
 fn pid_of(instance: &str) -> Option<u32> {
     instance.strip_prefix("pid_")?.split('_').next()?.parse().ok()
+}
+
+fn luid_of(instance: &str) -> Option<u64> {
+    let mut parts = instance.split_once("luid_")?.1.split('_');
+    let mut half = || u32::from_str_radix(parts.next()?.strip_prefix("0x")?, 16).ok();
+    let (high, low) = (half()?, half()?);
+    Some(u64::from(high) << 32 | u64::from(low))
+}
+
+fn luid_key(l: windows::Win32::Foundation::LUID) -> u64 {
+    u64::from(l.HighPart.cast_unsigned()) << 32 | u64::from(l.LowPart)
 }
 
 fn by_pid<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> HashMap<u32, f64> {
@@ -42,9 +56,41 @@ fn busiest_engine<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> HashMap<u3
     out
 }
 
+/// One adapter's use: `pct` is its busiest engine summed over every process, as Task Manager shows it; `by_pid` is each process's busiest engine on it.
+#[derive(Debug, Default, PartialEq)]
+pub struct AdapterUse {
+    pub pct: f64,
+    pub by_pid: HashMap<u32, f64>,
+}
+
+fn by_adapter<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> HashMap<u64, AdapterUse> {
+    let mut engines = HashMap::new();
+    for (name, value) in items {
+        *engines.entry(name).or_insert(0.0) += value;
+    }
+    let mut totals: HashMap<&str, f64> = HashMap::new();
+    let mut out: HashMap<u64, AdapterUse> = HashMap::new();
+    for (name, value) in engines {
+        let (Some(pid), Some(luid), Some(at)) = (pid_of(name), luid_of(name), name.find("luid_")) else { continue };
+        *totals.entry(&name[at..]).or_insert(0.0) += value;
+        let busiest = out.entry(luid).or_default().by_pid.entry(pid).or_insert(0.0);
+        *busiest = busiest.max(value);
+    }
+    for (engine, total) in totals {
+        if let Some(a) = luid_of(engine).and_then(|l| out.get_mut(&l)) {
+            a.pct = a.pct.max(total.min(100.0));
+        }
+    }
+    out
+}
+
+/// GPU use from one collection. `adapters` is keyed by adapter LUID; `collect` is how long the collection itself took.
+#[derive(Debug, Default)]
 pub struct Usage {
     pub pct: Option<HashMap<u32, f64>>,
     pub mem_mb: Option<HashMap<u32, f64>>,
+    pub adapters: Option<HashMap<u64, AdapterUse>>,
+    pub collect: Duration,
 }
 
 pub struct Gpu {
@@ -89,33 +135,74 @@ impl Gpu {
     }
 
     pub fn read(&self) -> Usage {
+        let began = Instant::now();
         // SAFETY: the query is ours and open.
         let collected = unsafe { PdhCollectQueryData(self.query) };
+        let collect = began.elapsed();
         if collected != OK {
             log::debug!("GPU counters not collected (PDH {collected:#x})");
-            return Usage { pct: None, mem_mb: None };
+            return Usage { collect, ..Usage::default() };
         }
-        Usage {
-            pct: values(self.engine, |items| busiest_engine(items)),
-            mem_mb: values(self.memory, |items| by_pid(items.map(|(n, v)| (n, v / MB)))),
-        }
+        let (pct, adapters) = values(self.engine, |items| {
+            let items: Vec<(&str, f64)> = items.collect();
+            (busiest_engine(items.iter().copied()), by_adapter(items.into_iter()))
+        })
+        .unzip();
+        Usage { pct, mem_mb: values(self.memory, |items| by_pid(items.map(|(n, v)| (n, v / MB)))), adapters, collect }
     }
 }
 
 pub fn adapter() -> Option<(String, f64)> {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     // SAFETY: plain COM calls on interfaces this function owns; the loop ends at the first index Windows refuses.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().inspect_err(|e| log::debug!("no DXGI factory: {e}")).ok()?;
         (0..)
             .map_while(|i| factory.EnumAdapters1(i).ok())
             .filter_map(|a| a.GetDesc1().ok())
-            .filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+            .filter(is_hardware)
             .max_by_key(|d| d.DedicatedVideoMemory)
-            .map(|d| {
-                let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
-                (String::from_utf16_lossy(&d.Description[..len]).trim().to_owned(), d.DedicatedVideoMemory as f64 / MB)
-            })
+            .map(|d| (name_of(&d), d.DedicatedVideoMemory as f64 / MB))
+    }
+}
+
+fn is_hardware(d: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> bool {
+    d.Flags & windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+}
+
+fn name_of(d: &windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) -> String {
+    let len = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+    String::from_utf16_lossy(&d.Description[..len]).trim().to_owned()
+}
+
+/// The power-saving and the high-performance GPU, when Windows has two to choose from.
+pub fn pair() -> Option<&'static [GpuAdapter; 2]> {
+    static PAIR: std::sync::OnceLock<Option<[GpuAdapter; 2]>> = std::sync::OnceLock::new();
+    PAIR.get_or_init(|| {
+        let pair = find_pair();
+        log::info!("GPUs to choose from: {pair:?}");
+        pair
+    })
+    .as_ref()
+}
+
+fn find_pair() -> Option<[GpuAdapter; 2]> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIFactory6,
+    };
+    // SAFETY: plain COM calls on interfaces this function owns; each loop ends at the first index Windows refuses.
+    unsafe {
+        let factory: IDXGIFactory6 = CreateDXGIFactory1().inspect_err(|e| log::debug!("no DXGI 1.6 factory: {e}")).ok()?;
+        let first = |pref: DXGI_GPU_PREFERENCE| {
+            (0..).map_while(|i| factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, pref).ok()).filter_map(|a| a.GetDesc1().ok()).find(is_hardware)
+        };
+        let (low, high) = (first(DXGI_GPU_PREFERENCE_MINIMUM_POWER)?, first(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)?);
+        (low.AdapterLuid != high.AdapterLuid).then(|| {
+            [
+                GpuAdapter { name: name_of(&low), kind: crate::model::Gpu::PowerSaving, luid: luid_key(low.AdapterLuid) },
+                GpuAdapter { name: name_of(&high), kind: crate::model::Gpu::HighPerformance, luid: luid_key(high.AdapterLuid) },
+            ]
+        })
     }
 }
 
@@ -187,6 +274,38 @@ mod tests {
     }
 
     #[test]
+    fn splits_use_per_adapter_by_the_luid_in_the_name() {
+        let items = [
+            ("pid_10_luid_0x00000000_0x0000D1E5_phys_0_eng_0_engtype_3D", 30.0),
+            ("pid_10_luid_0x00000000_0x0000D1E5_phys_0_eng_0_engtype_3D", 15.0),
+            ("pid_10_luid_0x00000000_0x0000D1E5_phys_0_eng_2_engtype_Copy", 10.0),
+            ("pid_11_luid_0x00000000_0x0000D1E5_phys_0_eng_0_engtype_3D", 20.0),
+            ("pid_11_luid_0x00000001_0x0000A0B2_phys_0_eng_0_engtype_3D", 70.0),
+            ("pid_12_luid_0x00000001_0x0000A0B2_phys_0_eng_0_engtype_3D", 50.0),
+            ("pid_12_luid_0x00000001_0x0000A0B2_phys_0_eng_5_engtype_VideoDecode", 8.0),
+            ("pid_13_luid_0xZZ_0x1_phys_0_eng_0_engtype_3D", 9.0),
+            ("not_a_process", 99.0),
+        ];
+        let m = by_adapter(items.into_iter());
+        let (igpu, dgpu) = (0xD1E5, 1 << 32 | 0xA0B2);
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert_eq!(m[&igpu].by_pid, HashMap::from([(10, 45.0), (11, 20.0)]));
+        assert_eq!(m[&igpu].pct, 65.0, "the busiest engine summed over processes");
+        assert_eq!(m[&dgpu].by_pid, HashMap::from([(11, 70.0), (12, 50.0)]));
+        assert_eq!(m[&dgpu].pct, 100.0, "a total stops at 100");
+    }
+
+    #[test]
+    fn reads_the_luid_both_halves() {
+        assert_eq!(luid_of("pid_1_luid_0x00000002_0x0001F00D_phys_0"), Some(2 << 32 | 0x1F00D));
+        assert_eq!(luid_of("luid_0x0_0xff_phys_0_eng_0"), Some(0xFF));
+        assert_eq!(luid_of("pid_1_phys_0"), None);
+        assert_eq!(luid_of("pid_1_luid_0x1"), None);
+        let l = windows::Win32::Foundation::LUID { LowPart: 0x1F00D, HighPart: 2 };
+        assert_eq!(luid_key(l), luid_of("luid_0x00000002_0x0001F00D").unwrap(), "DXGI and PDH name an adapter alike");
+    }
+
+    #[test]
     #[ignore]
     fn finds_the_real_adapter() {
         let (name, vram) = adapter().expect("an adapter");
@@ -208,5 +327,8 @@ mod tests {
             println!("GPUMEM pid {pid}: {mb:.0} MB, busiest engine {:.1}%", pct.get(pid).copied().unwrap_or(0.0));
         }
         assert!(!mem.is_empty());
+        let adapters = u.adapters.expect("adapter values");
+        println!("PDH collect {:?}, adapters {:?}", u.collect, adapters.iter().map(|(luid, a)| (format!("{luid:#x}"), a.pct, a.by_pid.len())).collect::<Vec<_>>());
+        assert!(!adapters.is_empty());
     }
 }

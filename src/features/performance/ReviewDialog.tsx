@@ -13,7 +13,7 @@ import { friendly, toast } from "../../ui/Toast";
 import { fpsLabel, setPreviewFps, storedFps, type PreviewFps } from "../dashboard/previewFps";
 import { AccountPicker } from "../launch/AccountPicker";
 import { isLive } from "../launch/Running";
-import { FACTS_SHOWN, KEYS, LABELS, named, ownCaps, perClient, PRESETS, same, SHARED, type ProfileKey } from "./presets";
+import { FACTS_SHOWN, GPU_LABEL, KEYS, LABELS, named, ownCaps, perClient, PRESETS, same, SHARED, type ProfileKey } from "./presets";
 
 const MODE_NAMES = { d3d11: "Direct3D 11", vulkan: "Vulkan", opengl: "OpenGL" } as const;
 const onOff = (on: boolean) => t(on ? "common.on" : "common.off");
@@ -22,6 +22,7 @@ const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 function valueText(k: ProfileKey, v: Profile[ProfileKey] | Settings[ProfileKey]): string {
   if (v == null) return "";
+  if (typeof v === "string") return t(GPU_LABEL[v]);
   if (typeof v === "boolean") return onOff(v);
   if (typeof v === "number") {
     if (k === "microWidth" || k === "microHeight") return fmtNum(v);
@@ -118,7 +119,7 @@ export function ReviewDialog({ profile, settings, facts, accounts: preset, onApp
   const shared = perAccount && profile ? SHARED.filter((k) => profile[k] != null) : [];
   if (shared.length) notes.push(t("performance.sharedStay", { list: fmtList(shared.map((k) => t(LABELS[k]))) }));
   if (forGame) notes.push(t("performance.ownWins"));
-  const nextLaunch = (["fpsCap", "lowGraphics", "lighterRendering", "renderFlags"] as const).some((k) => profile?.[k] !== undefined && (chosen || !same(profile[k], s[k])));
+  const nextLaunch = (["fpsCap", "lowGraphics", "lighterRendering", "renderFlags", "gpu"] as const).some((k) => profile?.[k] !== undefined && (chosen || !same(profile[k], s[k])));
   const ready = changes.length > 0 && (!chosen || targets.length > 0) && (!forGame || !!game);
 
   async function apply() {
@@ -136,7 +137,7 @@ export function ReviewDialog({ profile, settings, facts, accounts: preset, onApp
       }
       if (chosen) {
         for (const a of targets) {
-          const saved = await api.accountUpdate(a.id, { profile: own, ...(clearing.includes(a) ? { fpsCap: 0 } : {}) });
+          const saved = await api.accountUpdate(a.id, { profile: { ...own, gpu: own.gpu ?? a.profile?.gpu }, ...(clearing.includes(a) ? { fpsCap: 0 } : {}) });
           cleared.set(saved.id, saved);
         }
       } else {

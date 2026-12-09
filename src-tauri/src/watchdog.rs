@@ -229,6 +229,7 @@ fn restart(app: &AppHandle) -> bool {
         return false;
     }
     EXITING.store(true, Ordering::Relaxed);
+    crate::instances::tuner::lease_release();
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
     std::thread::spawn(move || {

@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::logwatch::{self, LogFacts};
 use super::metrics::{MEM_STRIKES, mem_strikes, mem_throttled};
@@ -28,6 +29,9 @@ pub fn wrong_account() -> String {
 }
 pub fn challenged() -> String {
     tr!("Roblox wants a human check")
+}
+pub fn unlock_hint() -> String {
+    tr!("Roblox locked it or wants a human check. Open it on roblox.com to unlock it")
 }
 pub fn auth_failed() -> String {
     tr!("Roblox refused the sign-in (error 403)")
@@ -210,6 +214,26 @@ impl Drop for Claim<'_> {
     }
 }
 
+pub struct Seen {
+    pub id: String,
+    pub account_id: i64,
+    pub pid: u32,
+    pub t0: u64,
+    pub held: bool,
+    pub loads: bool,
+    pub hung: bool,
+    pub in_game_at: Option<i64>,
+    pub log_at: i64,
+    pub fps_in_force: Option<u16>,
+    pub fps_source: crate::model::FpsSource,
+    pub limits: Limits,
+    pub gpu: Option<crate::model::Gpu>,
+    pub gpu_adapter: Option<String>,
+    pub micro: bool,
+    pub place_id: Option<i64>,
+    pub universe_id: Option<i64>,
+}
+
 #[derive(Clone)]
 struct Entry {
     inst: Instance,
@@ -348,8 +372,12 @@ impl Entry {
     }
 
     fn runs_free(&self, now: i64) -> bool {
+        self.hung_polls >= HANG_FREE_POLLS || self.loads(now)
+    }
+
+    fn loads(&self, now: i64) -> bool {
         let may_take = if self.in_game_at.is_none() { REBIND_MS } else { TELEPORT_MS };
-        self.hung_polls >= HANG_FREE_POLLS || self.loading_since.is_some_and(|t| now - t < may_take)
+        self.loading_since.is_some_and(|t| now - t < may_take)
     }
 
     fn mem_high(&self) -> bool {
@@ -428,6 +456,8 @@ impl Tracker {
             throttled: false,
             micro: false,
             fps_cap: info.fps_cap,
+            fps_in_force: info.fps_in_force,
+            fps_source: info.fps_source,
             relaunching: false,
             relaunch_problem: None,
             sign_in_problem: false,
@@ -437,6 +467,9 @@ impl Tracker {
             advice: None,
             next: Vec::new(),
             universe_id: info.universe_id,
+            gpu: info.gpu,
+            gpu_adapter: None,
+            tuned: None,
         };
         let mut entries = self.entries();
         for e in entries.iter_mut().filter(|e| e.inst.account_id == info.account_id) {
@@ -866,6 +899,39 @@ impl Tracker {
             .collect()
     }
 
+    pub fn seen(&self, now: i64) -> Vec<Seen> {
+        self.entries()
+            .iter()
+            .filter(|e| e.inst.state != InstanceState::Exited)
+            .filter_map(|e| {
+                let (pid, t0) = client_of(e)?;
+                Some(Seen {
+                    id: e.inst.id.clone(),
+                    account_id: e.inst.account_id,
+                    pid,
+                    t0,
+                    held: e.inst.held,
+                    loads: e.loads(now),
+                    hung: e.hung_polls >= HANG_FREE_POLLS,
+                    in_game_at: e.in_game_at,
+                    log_at: e.log_grew_at,
+                    fps_in_force: e.inst.fps_in_force,
+                    fps_source: e.inst.fps_source,
+                    limits: e.inst.limits,
+                    gpu: e.inst.gpu,
+                    gpu_adapter: e.inst.gpu_adapter.clone(),
+                    micro: e.inst.micro,
+                    place_id: e.inst.place_id,
+                    universe_id: e.inst.universe_id,
+                })
+            })
+            .collect()
+    }
+
+    pub fn loading(&self, now: i64) -> Vec<String> {
+        self.entries().iter().filter(|e| e.inst.state != InstanceState::Exited && !e.inst.held && e.loads(now)).map(|e| e.inst.id.clone()).collect()
+    }
+
     pub fn first_loading(&self, now: i64) -> bool {
         self.entries().iter().any(|e| {
             e.inst.state != InstanceState::Exited && !e.inst.held && e.in_game_at.is_none() && e.loading_since.is_some_and(|t| now - t < REBIND_MS)
@@ -1019,6 +1085,16 @@ impl Tracker {
         out
     }
 
+    pub fn set_tuned(&self, tuned: &HashMap<String, super::tuner::Tuned>) -> bool {
+        let mut changed = false;
+        for e in self.entries().iter_mut() {
+            let now = tuned.get(&e.inst.id).copied();
+            changed |= now != e.inst.tuned;
+            e.inst.tuned = now;
+        }
+        changed
+    }
+
     pub fn set_in_force(&self, in_force: &[(String, Limits)]) -> bool {
         let mut changed = false;
         for e in self.entries().iter_mut() {
@@ -1144,7 +1220,7 @@ impl Tracker {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 tick += 1;
                 let handle = app.clone();
-                let (moved, rejoins, throttle_moved) = tauri::async_runtime::spawn_blocking(move || {
+                let (moved, rejoins, throttle_moved, tuned) = tauri::async_runtime::spawn_blocking(move || {
                     let s = handle.state::<crate::App>();
                     let v = settings_or_default(&s);
                     let user_of = |account_id| {
@@ -1166,15 +1242,21 @@ impl Tracker {
                     s.multi.release_if(|| !s.tracker.any_running());
                     let clients = s.tracker.clients();
                     super::resize::set_clients(clients.iter().map(|c| c.1).collect());
+                    super::frames::sync(v.frame_timing, &clients.iter().map(|c| c.1).collect::<Vec<_>>());
                     let was_held: Vec<String> = if v.mem_throttle.mb > 0 { s.tracker.list().into_iter().filter(|i| i.throttled).map(|i| i.id).collect() } else { Vec::new() };
                     let (held, throttle_moved) = s.tracker.throttle(v.mem_throttle.mb);
-                    for i in held.iter().filter(|id| !was_held.contains(id)).filter_map(|id| s.tracker.get(id)) {
+                    let tuned = super::tuner::tick(&s, &v, tick);
+                    let (plan, bases) = if clients.is_empty() { Default::default() } else { super::limits::plan_now(&s, &v, &clients, &held) };
+                    let capped = |id: &String| plan.iter().any(|p| p.0 == *id && p.3.cpu_cap.is_some());
+                    for i in held.iter().filter(|id| !was_held.contains(id) && capped(id)).filter_map(|id| s.tracker.get(id)) {
                         crate::activity::record(&handle, Some(i.account_id), Some(&i.id), crate::model::ActivityKind::Throttled, None);
                         crate::discord::throttled(&handle, i.account_id);
                     }
-                    let plan = if clients.is_empty() { Vec::new() } else { super::limits::plan_now(&s, &v, &clients, &held) };
                     s.limiter.sync(&plan);
-                    let throttle_moved = s.tracker.set_in_force(&s.limiter.in_force()) || throttle_moved;
+                    s.limiter.lease(&bases);
+                    let in_force = s.limiter.in_force();
+                    let throttle_moved = s.tracker.set_in_force(&in_force) || throttle_moved;
+                    let throttle_moved = s.tracker.set_tuned(&s.tuner.tuned(&plan, &bases, &in_force)) || throttle_moved;
                     let played = if clients.is_empty() || v.close_after_h == 0 { Vec::new() } else { super::limits::played(&s) };
                     let throttle_moved = s.tracker.set_next(&v, &played) || throttle_moved;
                     for pid in s.tracker.first_in_game(&|pid| process::main_window(pid).is_some()) {
@@ -1232,7 +1314,7 @@ impl Tracker {
                         let (profiles, rules) = (s.db.account_profiles().unwrap_or_default(), s.db.game_rules().unwrap_or_default());
                         let rule = |i: &Instance| rules.get(&i.universe_id?)?.profile.mem_restart_mb;
                         let limit = |i: &Instance| profiles.get(&i.account_id).and_then(|p| p.mem_restart_mb).or_else(|| rule(i)).unwrap_or(v.mem_restart_mb);
-                        s.tracker.check_memory(&limit, !s.bulk.any_busy(), &mb);
+                        s.tracker.check_memory(&limit, !s.bulk.any_launching(), &mb);
                         let protected = |now| {
                             let mut skip = s.tracker.free(&super::limits::played(&s), now);
                             let front = process::foreground_pid();
@@ -1242,7 +1324,7 @@ impl Tracker {
                         if v.restart_every_h > 0 || v.close_after_h > 0 {
                             let now = crate::commands::now_ms();
                             let skip = protected(now);
-                            s.tracker.check_uptime(v.restart_every_h, now, &skip, s.bulk.any_busy());
+                            s.tracker.check_uptime(v.restart_every_h, now, &skip, s.bulk.any_launching());
                             for id in s.tracker.close_due(v.close_after_h, now, &skip) {
                                 log::info!("instance {id} closed: its run reached {} h", v.close_after_h);
                                 let handle = handle.clone();
@@ -1258,7 +1340,7 @@ impl Tracker {
                         static PRESSURE: std::sync::LazyLock<Mutex<crate::discord::Sustained>> = std::sync::LazyLock::new(Default::default);
                         let mut pressure = PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
                         let limit = f64::from(v.mem_pressure_close_pct);
-                        let over = limit > 0.0 && !s.bulk.any_busy() && s.metrics.system().is_some_and(|u| u.mem_total_mb > 0.0 && u.mem_used_mb / u.mem_total_mb * 100.0 >= limit);
+                        let over = limit > 0.0 && !s.bulk.any_launching() && s.metrics.system().is_some_and(|u| u.mem_total_mb > 0.0 && u.mem_used_mb / u.mem_total_mb * 100.0 >= limit);
                         if pressure.step(over, Instant::now(), Duration::from_secs(60)) {
                             *pressure = Default::default();
                             let skip = protected(crate::commands::now_ms());
@@ -1331,7 +1413,8 @@ impl Tracker {
                         }
                     }
                     s.tracker.persist(&s.db, tick.is_multiple_of(10));
-                    (moved, s.tracker.take_rejoins(), throttle_moved)
+                    super::tuner::stamp();
+                    (moved, s.tracker.take_rejoins(), throttle_moved, tuned)
                 })
                 .await
                 .unwrap_or_else(|e| {
@@ -1346,11 +1429,15 @@ impl Tracker {
                         let note = a.note.as_deref().unwrap_or("");
                         log::log!(level, "instance {} of account {}: {:?} -> {:?} {note}", a.id, a.account_id, b.state, a.state);
                         let bulk = &app.state::<crate::App>().bulk;
+                        if a.note != b.note && a.note.as_ref().is_some_and(|n| *n == challenged()) {
+                            crate::commands::client_sign_in(&app, &app.state::<crate::App>(), a.account_id, false);
+                        }
                         if a.note != b.note && a.note.as_ref().is_some_and(|n| *n == auth_failed()) {
                             bulk.refused();
                         } else if a.state == InstanceState::InGame && b.state != InstanceState::InGame {
                             bulk.got_through();
                             super::rejoin::got_through(&app);
+                            crate::commands::client_sign_in(&app, &app.state::<crate::App>(), a.account_id, true);
                         }
                     }
                 }
@@ -1365,6 +1452,15 @@ impl Tracker {
                     crate::discord::transitions(&app, &moved);
                 }
                 super::rejoin::end_outage_if_idle(&app);
+                for alert in tuned.alerts {
+                    crate::discord::notify(&app, alert);
+                }
+                if tuned.view {
+                    let _ = app.emit("tuner://changed", ());
+                }
+                if tuned.costs {
+                    let _ = app.emit("tuner://costs", ());
+                }
             }
         });
     }
@@ -1396,6 +1492,7 @@ impl Tracker {
             e.closing = closing;
             e.inst.rejoins = old.inst.rejoins;
             (e.inst.limits, e.inst.applied_limits) = (old.inst.limits, old.inst.applied_limits);
+            e.inst.tuned = old.inst.tuned;
             (e.inst.anti_afk, e.inst.afk_at) = (old.inst.anti_afk, old.inst.afk_at);
             (e.inst.throttled, e.inst.micro, e.inst.micro_size, e.window_seen) = (old.inst.throttled, old.inst.micro, old.inst.micro_size, old.window_seen);
             (e.gave_up, e.relaunching, e.relaunch_at) = (old.gave_up, old.relaunching, old.relaunch_at);
@@ -1518,10 +1615,15 @@ fn restore(app: &AppHandle) {
     let total = saved.len();
     let roblox = with_unreadable(&saved, process::roblox_processes(), process::unreadable_client);
     let found = s.tracker.readopt(saved, &roblox, &super::limits::played(&s));
+    let mut old = 0;
     for &(pid, t0) in &found {
         if super::limits::reset_followed(pid, t0) {
             s.limiter.mark_old_job(pid);
+            old += 1;
         }
+    }
+    if old > 0 {
+        s.tuner.old_caps(old, crate::commands::now_ms());
     }
     s.multi.adopt(&found);
     log::info!("following {} client(s) from before RoALT restarted", found.len());
@@ -1601,7 +1703,7 @@ fn next_actions(e: &Entry, v: &crate::model::Settings, full_quality: bool) -> Ve
     let afk = (v.anti_afk.enabled && e.inst.anti_afk && in_game)
         .then(|| e.inst.afk_at.or(e.in_game_at))
         .flatten()
-        .map(|since| since + i64::from(v.anti_afk.interval_min) * 60_000);
+        .map(|since| super::afk::due_at(since, v.anti_afk.interval_min));
     let restart = e.restart_at.filter(|_| in_game);
     let close = (v.close_after_h > 0 && e.inst.state != InstanceState::Exited && !full_quality).then(|| e.session_at + i64::from(v.close_after_h) * 3_600_000);
     let mut next: Vec<NextAction> = [(NextKind::Relaunch, e.relaunch_at), (NextKind::AntiAfk, afk), (NextKind::Restart, restart), (NextKind::Close, close)]
@@ -1932,6 +2034,9 @@ fn settle(e: &mut Entry, now: i64) -> Option<CrashKind> {
     if e.facts.job_id.is_some() {
         e.inst.job_id.clone_from(&e.facts.job_id);
     }
+    if e.facts.adapter.is_some() {
+        e.inst.gpu_adapter.clone_from(&e.facts.adapter);
+    }
     if ended {
         e.inst.ended_at = Some(now);
     }
@@ -2103,11 +2208,19 @@ mod tests {
     }
 
     fn info(pid: u32, started_at: i64, via_bootstrapper: bool) -> LaunchInfo {
-        LaunchInfo { account_id: 1, pid, browser_tracker_id: BTID, place_id: Some(1818), started_at, via_bootstrapper, warning: None, fps_cap: None, pid_start: None, universe_id: None }
+        LaunchInfo { account_id: 1, pid, browser_tracker_id: BTID, place_id: Some(1818), started_at, via_bootstrapper, warning: None, fps_cap: None, fps_in_force: None, fps_source: Default::default(), pid_start: None, universe_id: None, gpu: None }
     }
 
     fn target() -> LaunchTarget {
         LaunchTarget::Place { place_id: 1818, launch_data: None }
+    }
+
+    #[test]
+    fn a_tuner_pick_shows_as_its_source_and_never_lands_in_the_explicit_cap() {
+        let t = Tracker::new();
+        let picked = LaunchInfo { fps_in_force: Some(20), fps_source: crate::model::FpsSource::Tuner, ..info(950, 1, false) };
+        let i = t.register(&picked, target());
+        assert_eq!((i.fps_cap, i.fps_in_force, i.fps_source), (None, Some(20), crate::model::FpsSource::Tuner));
     }
 
     #[test]
@@ -2415,8 +2528,9 @@ mod tests {
         let picked = |now: i64| t.stuck_candidates(now).into_iter().map(|c| c.0).collect::<Vec<_>>();
         assert!(picked(start + 5 * MIN).is_empty(), "under 5 min in a game");
         let at = start + 6 * MIN;
-        assert_eq!(picked(at), [id.clone()]);
-        let skips: [(&str, fn(&mut Entry)); 4] = [
+        assert_eq!(picked(at), std::slice::from_ref(&id));
+        type Skip = (&'static str, fn(&mut Entry));
+        let skips: [Skip; 4] = [
             ("teleporting", |e| e.facts.teleporting = true),
             ("held", |e| e.inst.held = true),
             ("closing", |e| e.closing = true),
@@ -3089,7 +3203,7 @@ mod tests {
         let poll = |now: i64| t.poll(Some(&dir), &procs, &user_of, now);
         poll(start + 1_000);
         let teleport = "[FLog::UgcExperienceController] UgcExperienceController: doTeleport: joinScriptUrl = ...".to_string();
-        append(&log(100), &[teleport.clone()]);
+        append(&log(100), std::slice::from_ref(&teleport));
         append(&log(200), &[teleport, "[FLog::Output] ! Joining game 'bbbbbbbb-5b2a-4c1d-9e8f-7a6b5c4d3e2f' place 1919 at 10.9.2.91".into(), replicator()]);
         poll(start + 2_000);
         append(&log(100), &["[FLog::Network] Sending disconnect with reason: 277".into()]);
@@ -3396,9 +3510,9 @@ mod tests {
         let kinds = |e: &Entry, v: &Settings, fq: bool| next_actions(e, v, fq).into_iter().map(|n| (n.kind, n.at)).collect::<Vec<_>>();
         assert_eq!(kinds(&e, &v, false), [], "no anti-AFK before it reached a game");
         e.in_game_at = Some(5_000);
-        assert_eq!(kinds(&e, &v, false), [(AntiAfk, 5_000 + 10 * MIN)], "counted from reaching the game");
+        assert_eq!(kinds(&e, &v, false), [(AntiAfk, super::super::afk::due_at(5_000, 10))], "counted from reaching the game");
         e.inst.afk_at = Some(9_000);
-        assert_eq!(kinds(&e, &v, false), [(AntiAfk, 9_000 + 10 * MIN)], "then from the last press");
+        assert_eq!(kinds(&e, &v, false), [(AntiAfk, super::super::afk::due_at(9_000, 10))], "then from the last press");
         e.inst.anti_afk = false;
         assert_eq!(kinds(&e, &v, false), [], "opted out");
         e.inst.anti_afk = true;

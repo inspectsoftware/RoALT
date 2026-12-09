@@ -643,6 +643,16 @@ fn front(client: Client) -> bool {
     ok && !blocked()
 }
 
+pub fn tap_key(client: Client, scan: u16) -> bool {
+    if !front(client) {
+        return false;
+    }
+    afk::key(VIRTUAL_KEY(0), scan, KEYEVENTF_SCANCODE);
+    sleep(Duration::from_millis(50));
+    afk::key(VIRTUAL_KEY(0), scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP);
+    true
+}
+
 fn cursor_on(hwnd: HWND) -> bool {
     cursor().is_some_and(|at| in_front(hwnd) && window::client_in_frame(hwnd).is_some_and(|(r, _)| inside(r, at)) && hits(hwnd, at))
 }

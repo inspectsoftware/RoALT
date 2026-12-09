@@ -66,6 +66,7 @@ pub struct FavouriteRow {
 
 const PUBLIC_GUARD_OFF_ONCE: &str = "public_guard_default_v2";
 const BACKGROUND_COVER_ONCE: &str = "background_cover_v2";
+const TUNER_FROM_MAIN_FIRST_ONCE: &str = "tuner_from_main_first";
 const MAX_ALIAS: usize = 64;
 const MAX_NOTES: usize = 2000;
 const MAX_GROUP_NAME: usize = 40;
@@ -75,6 +76,7 @@ const PLAYTIME_DAYS: i64 = 90;
 const ACTIVITY_MS: i64 = 14 * 24 * 3_600_000;
 const MAX_ACTIVITY_ROWS: i64 = 5000;
 const MAX_SECURITY_EVENTS: i64 = 500;
+const MAX_TUNER_EVENTS: i64 = 1000;
 
 pub struct NewCrash<'a> {
     pub instance_id: &'a str,
@@ -154,6 +156,7 @@ impl Db {
         let db = Db { conn: Mutex::new(conn), settings_change: Mutex::new(()), file };
         db.public_guard_off_once()?;
         db.background_cover_once()?;
+        db.tuner_from_main_first_once()?;
         Ok(db)
     }
 
@@ -182,6 +185,19 @@ impl Db {
             self.save_settings(&s)?;
         }
         self.set_setting_value(BACKGROUND_COVER_ONCE, Some("1"))
+    }
+
+    fn tuner_from_main_first_once(&self) -> Result<()> {
+        if self.setting_value(TUNER_FROM_MAIN_FIRST_ONCE)?.is_some() {
+            return Ok(());
+        }
+        let raw = self.setting_value("settings")?.and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
+        if raw.as_ref().and_then(|j| j.get("mainFirst")).and_then(serde_json::Value::as_bool) == Some(true) {
+            let mut s = self.settings()?;
+            s.tuner.mode = crate::model::TunerMode::Auto;
+            self.save_settings(&s)?;
+        }
+        self.set_setting_value(TUNER_FROM_MAIN_FIRST_ONCE, Some("1"))
     }
 
     pub fn copy_to<T>(&self, path: &Path, then: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -293,6 +309,10 @@ impl Db {
         let c = self.conn();
         let mut st = c.prepare("SELECT id FROM accounts ORDER BY is_main DESC, sort_order, id")?;
         Ok(st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn main_account(&self) -> Result<Option<i64>> {
+        Ok(self.conn().query_row("SELECT id FROM accounts WHERE is_main = 1", [], |r| r.get(0)).optional()?)
     }
 
     pub fn account(&self, id: i64) -> Result<AccountSummary> {
@@ -963,6 +983,26 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn add_tuner_event(&self, kind: &str, detail: &str, at: i64) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO events (stream, at, kind, detail) VALUES ('tuner', ?1, ?2, ?3)", params![at, kind, detail])?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "DELETE FROM events WHERE stream = 'tuner' AND id NOT IN (SELECT id FROM events WHERE stream = 'tuner' ORDER BY id DESC LIMIT ?1)",
+            [MAX_TUNER_EVENTS],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn tuner_events(&self, before_id: Option<i64>, limit: u32) -> Result<Vec<(i64, String)>> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT id, detail FROM events WHERE stream = 'tuner' AND id < ?1 AND detail IS NOT NULL ORDER BY id DESC LIMIT ?2")?;
+        let rows = st.query_map(params![before_id.unwrap_or(i64::MAX), limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn security_events(&self) -> Result<Vec<SecurityEvent>> {
@@ -2148,6 +2188,18 @@ mod tests {
         db2.save_settings(&heavy).unwrap();
         db2.background_cover_once().unwrap();
         assert_eq!(db2.settings().unwrap().background_dim, 90, "the user's later choice stays");
+
+        for (main_first, mode) in [(true, crate::model::TunerMode::Auto), (false, crate::model::TunerMode::Watch)] {
+            let db3 = Db::open_in_memory().unwrap();
+            db3.set_setting_value(TUNER_FROM_MAIN_FIRST_ONCE, None).unwrap();
+            db3.set_setting_value("settings", Some(&format!(r#"{{"mainFirst":{main_first},"fairCap":true}}"#))).unwrap();
+            db3.tuner_from_main_first_once().unwrap();
+            assert_eq!((db3.settings().unwrap().tuner.mode, db3.settings().unwrap().fair_cap), (mode, true));
+            db3.save_settings(&Settings { tuner: crate::model::TunerSettings { mode: crate::model::TunerMode::Off, ..Default::default() }, ..Settings::default() }).unwrap();
+            db3.tuner_from_main_first_once().unwrap();
+            assert_eq!(db3.settings().unwrap().tuner.mode, crate::model::TunerMode::Off, "the user's later choice stays");
+        }
+        assert_eq!(Settings::default().tuner.mode, crate::model::TunerMode::Watch);
 
         assert_eq!(db.setting_value("discord_webhook").unwrap(), None);
         db.set_setting_value("discord_webhook", Some("00ff")).unwrap();

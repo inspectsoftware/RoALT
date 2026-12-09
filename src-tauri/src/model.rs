@@ -231,6 +231,17 @@ pub enum WindowTitles {
     Username,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum McpAccess {
+    #[default]
+    Off,
+    Read,
+    Manage,
+    Play,
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
@@ -334,6 +345,9 @@ pub struct Settings {
     pub auto_spread: bool,
     pub fair_cap: bool,
     pub load_shield: bool,
+    pub tuner: TunerSettings,
+    pub frame_timing: bool,
+    pub gpu: Gpu,
     pub adaptive: Adaptive,
     pub bandwidth_kbps: u32,
     pub anti_afk: AntiAfk,
@@ -351,6 +365,7 @@ pub struct Settings {
     pub show_sponsor: bool,
     pub sign_in_watch: bool,
     pub refresh_sessions: bool,
+    pub mcp_access: McpAccess,
     pub rolimons_values: bool,
     pub minimize_on_launch: bool,
     pub panic_hotkey: String,
@@ -574,6 +589,55 @@ impl Default for MemThrottle {
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub enum TunerMode {
+    Off,
+    #[default]
+    Watch,
+    Auto,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum TunerAim {
+    Strict,
+    #[default]
+    Balanced,
+    Relaxed,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct TunerSettings {
+    pub mode: TunerMode,
+    pub aim: TunerAim,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Gpu {
+    #[default]
+    Auto,
+    PowerSaving,
+    HighPerformance,
+}
+
+#[derive(Serialize, TS, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GpuAdapter {
+    pub name: String,
+    pub kind: Gpu,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub luid: u64,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub enum Msaa {
     Default,
     #[default]
@@ -774,6 +838,7 @@ pub struct DiscordEvents {
     pub ping_level: PingLevel,
     pub report_at: String,
     pub vault: bool,
+    pub tuner: bool,
 }
 
 impl Default for DiscordEvents {
@@ -796,6 +861,7 @@ impl Default for DiscordEvents {
             ping_level: PingLevel::default(),
             report_at: String::new(),
             vault: false,
+            tuner: false,
         }
     }
 }
@@ -865,6 +931,9 @@ impl Default for Settings {
             auto_spread: false,
             fair_cap: false,
             load_shield: false,
+            tuner: TunerSettings::default(),
+            frame_timing: true,
+            gpu: Gpu::Auto,
             adaptive: Adaptive::default(),
             bandwidth_kbps: 0,
             anti_afk: AntiAfk::default(),
@@ -882,6 +951,7 @@ impl Default for Settings {
             show_sponsor: true,
             sign_in_watch: true,
             refresh_sessions: false,
+            mcp_access: McpAccess::Off,
             rolimons_values: false,
             minimize_on_launch: false,
 panic_hotkey: String::new(),
@@ -1001,6 +1071,12 @@ pub struct SettingsPatch {
     #[ts(optional)]
     pub load_shield: Option<bool>,
     #[ts(optional)]
+    pub tuner: Option<TunerSettings>,
+    #[ts(optional)]
+    pub frame_timing: Option<bool>,
+    #[ts(optional)]
+    pub gpu: Option<Gpu>,
+    #[ts(optional)]
     pub adaptive: Option<Adaptive>,
     #[ts(optional)]
     pub anti_afk: Option<AntiAfk>,
@@ -1032,6 +1108,8 @@ pub struct SettingsPatch {
     pub sign_in_watch: Option<bool>,
     #[ts(optional)]
     pub refresh_sessions: Option<bool>,
+    #[ts(optional)]
+    pub mcp_access: Option<McpAccess>,
     #[ts(optional)]
     pub rolimons_values: Option<bool>,
     #[ts(optional)]
@@ -1344,10 +1422,36 @@ pub struct LaunchInfo {
     pub fps_cap: Option<u32>,
     #[serde(skip)]
     #[ts(skip)]
+    pub fps_in_force: Option<u16>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub fps_source: FpsSource,
+    #[serde(skip)]
+    #[ts(skip)]
     pub pid_start: Option<u64>,
     #[serde(skip)]
     #[ts(skip)]
     pub universe_id: Option<i64>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub gpu: Option<Gpu>,
+}
+
+/// The layer that set a launch's FPS cap, from the strongest: the launch itself, the account, its performance profile, the game's rule,
+/// its group, the global setting, the Tuner's pick; `Roblox` when every layer left Roblox's own setting.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum FpsSource {
+    Explicit,
+    Own,
+    Profile,
+    Rule,
+    Group,
+    Global,
+    Tuner,
+    #[default]
+    Roblox,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1385,7 +1489,13 @@ pub struct Instance {
     #[serde(default)]
     #[ts(skip)]
     pub micro_size: Option<(u32, u32)>,
+    /// The FPS cap picked for this launch alone, which a rejoin or move passes on; not always the cap in force.
     pub fps_cap: Option<u32>,
+    /// None when the client kept its own Roblox setting.
+    #[serde(default)]
+    pub fps_in_force: Option<u16>,
+    #[serde(default)]
+    pub fps_source: FpsSource,
     #[serde(default, skip_deserializing)]
     pub relaunching: bool,
     #[serde(default, skip_deserializing)]
@@ -1403,6 +1513,12 @@ pub struct Instance {
     #[serde(default)]
     #[ts(skip)]
     pub universe_id: Option<i64>,
+    #[serde(default)]
+    pub gpu: Option<Gpu>,
+    #[serde(default)]
+    pub gpu_adapter: Option<String>,
+    #[serde(default, skip_deserializing)]
+    pub tuned: Option<crate::instances::tuner::Tuned>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1446,6 +1562,8 @@ impl Instance {
             micro: false,
             micro_size: None,
             fps_cap: None,
+            fps_in_force: None,
+            fps_source: FpsSource::Roblox,
             relaunching: false,
             relaunch_problem: None,
             sign_in_problem: false,
@@ -1454,6 +1572,9 @@ impl Instance {
             advice: None,
             next: Vec::new(),
             universe_id: None,
+            gpu: None,
+            gpu_adapter: None,
+            tuned: None,
         }
     }
 }
@@ -1467,6 +1588,9 @@ pub struct Limits {
     pub trim_every_min: Option<u32>,
     #[ts(type = "number | null")]
     pub affinity: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub boost: bool,
 }
 
 #[derive(Serialize, TS, Clone, Copy, Debug, PartialEq)]
@@ -1510,6 +1634,21 @@ pub struct ClientMetrics {
     pub write_bps: Option<f64>,
     pub gpu_pct: Option<f64>,
     pub gpu_mem_mb: Option<f64>,
+    pub fps: Option<f64>,
+    pub fps_low: Option<f64>,
+    /// Why `fps` is None while frame timing runs; None when there is nothing to explain.
+    pub frame_why: Option<crate::instances::tuner::FrameWhy>,
+}
+
+#[derive(Serialize, TS, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum FrameTiming {
+    Idle,
+    On,
+    NeedsAccess,
+    SignOut,
+    Failed,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq)]
@@ -1875,10 +2014,13 @@ pub enum ActivityKind {
     Recovered,
     Woke,
     FleetUpdated,
+    Tuned,
+    Agent,
+    Unlocked,
 }
 
 impl ActivityKind {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 22] = [
         Self::Launch,
         Self::Drop,
         Self::Crash,
@@ -1898,6 +2040,9 @@ impl ActivityKind {
         Self::Recovered,
         Self::Woke,
         Self::FleetUpdated,
+        Self::Tuned,
+        Self::Agent,
+        Self::Unlocked,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -1921,6 +2066,9 @@ impl ActivityKind {
             Self::Recovered => "recovered",
             Self::Woke => "woke",
             Self::FleetUpdated => "fleet_updated",
+            Self::Tuned => "tuned",
+            Self::Agent => "agent",
+            Self::Unlocked => "unlocked",
         }
     }
 

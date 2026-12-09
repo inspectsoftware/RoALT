@@ -106,7 +106,7 @@ pub fn policy(reason: Option<&str>) -> Policy {
 }
 
 pub fn same_server_ok(reason: Option<&str>) -> bool {
-    reason.and_then(entry_of).map_or(true, |e| e.same_server_ok)
+    reason.and_then(entry_of).is_none_or(|e| e.same_server_ok)
 }
 
 pub fn outage(reason: Option<&str>) -> bool {

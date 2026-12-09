@@ -3,7 +3,7 @@ import { createContext, useContext, useId, useMemo, useRef, useState, type Compo
 import { motion } from "motion/react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Settings, SettingsPatch } from "../../../api";
-import { qk, useBackgroundUrl, useSetSettings, useSettings, useVault } from "../../../data";
+import { qk, useBackgroundUrl, useGpuAdapters, useSetSettings, useSettings, useVault } from "../../../data";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/Icon";
 import { Collapse, SPRING } from "../../../ui/motion";
@@ -23,7 +23,8 @@ export function useCtx(): Ctx {
   const s = useSettings().data!;
   const vault = useVault().data!;
   const background = !!useBackgroundUrl();
-  return useMemo(() => ({ s, vault, background }), [s, vault, background]);
+  const gpus = !!useGpuAdapters().data?.length;
+  return useMemo(() => ({ s, vault, background, gpus }), [s, vault, background, gpus]);
 }
 
 type Shared = { ctx: Ctx; save: (patch: SettingsPatch) => Promise<Settings> };

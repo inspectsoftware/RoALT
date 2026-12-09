@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{AppError, Result};
-use crate::model::{Adaptive, Limits, MemThrottle, Msaa, RenderFlags, Settings, SettingsPatch, TextureQuality, WindowLayout};
+use crate::model::{Adaptive, Gpu, Limits, MemThrottle, Msaa, RenderFlags, Settings, SettingsPatch, TextureQuality, WindowLayout};
 
 const FORMAT: &str = "roalt-performance";
 const VERSION: u32 = 1;
@@ -60,6 +60,9 @@ pub struct Profile {
     pub adaptive: Option<Adaptive>,
     #[ts(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<Gpu>,
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_fps: Option<u32>,
 }
 
@@ -95,6 +98,7 @@ pub fn of(v: &Settings, preview_fps: Option<u32>, now_ms: i64) -> String {
         auto_spread: Some(v.auto_spread),
         fair_cap: Some(v.fair_cap),
         adaptive: Some(without_cores(v.adaptive)),
+        gpu: Some(v.gpu),
         preview_fps: preview_fps.filter(|f| PREVIEW_FPS.contains(f)),
     };
     let file = File { format: FORMAT.into(), version: VERSION, exported_at: now_ms, settings };
@@ -123,6 +127,7 @@ pub(crate) fn patch_of(p: &Profile) -> SettingsPatch {
         auto_spread: p.auto_spread,
         fair_cap: p.fair_cap,
         adaptive: p.adaptive,
+        gpu: p.gpu,
         ..Default::default()
     }
 }
@@ -137,7 +142,7 @@ pub fn overlay<'a>(v: &'a Settings, p: Option<&Profile>) -> std::borrow::Cow<'a,
     macro_rules! over {
         ($($f:ident),*) => { $(if let Some(x) = p.$f { v.$f = x; })* };
     }
-    over!(fps_cap, low_graphics, lighter_rendering, render_flags, minimize_on_launch, mute_on_launch, micro_width, micro_height, tiny_on_launch, mem_restart_mb, adaptive);
+    over!(fps_cap, low_graphics, lighter_rendering, render_flags, minimize_on_launch, mute_on_launch, micro_width, micro_height, tiny_on_launch, mem_restart_mb, adaptive, gpu);
     std::borrow::Cow::Owned(v)
 }
 
@@ -329,6 +334,15 @@ const PER_CLIENT_BALANCED: (f64, f64) = (900.0, 0.30);
 const PER_CLIENT_DEFAULTS: (f64, f64) = (1400.0, 0.90);
 const INTEGRATED_BELOW_MB: f64 = 512.0;
 
+/// The guessed commit MB and cores per alt for an FPS cap, from the preset with the nearest cap; None is uncapped.
+pub fn guess_per_client(fps_cap: Option<u16>) -> (f64, f64) {
+    match fps_cap {
+        Some(0..=10) => PER_CLIENT_MAX_ALTS,
+        Some(11..=30) => PER_CLIENT_BALANCED,
+        _ => PER_CLIENT_DEFAULTS,
+    }
+}
+
 #[derive(Serialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -336,6 +350,26 @@ pub struct PresetRooms {
     pub max_alts: u32,
     pub balanced: u32,
     pub defaults: u32,
+}
+
+#[derive(Serialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RoomSource {
+    Tuner,
+    Bench,
+    #[default]
+    Guess,
+}
+
+/// Where each preset's room comes from: the Tuner's measured costs, the Measure benchmark, or this PC's specs.
+#[derive(Serialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PresetSources {
+    pub max_alts: RoomSource,
+    pub balanced: RoomSource,
+    pub defaults: RoomSource,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq)]
@@ -349,7 +383,7 @@ pub struct Specs {
     pub vram_mb: f64,
     pub integrated: bool,
     pub rooms: PresetRooms,
-    pub measured: Vec<String>,
+    pub source: PresetSources,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -373,26 +407,22 @@ fn fits_pc(m: &Measured, ram_mb: f64, cores: u32) -> bool {
     m.cores == cores && (m.ram_mb - ram_mb).abs() <= 0.02 * ram_mb && m.per_mb > 0.0 && m.per_cores > 0.0
 }
 
-pub fn spec_rooms(ram_mb: f64, other_mb: f64, cores: u32, other_cores: f64, measured: &MeasuredRooms) -> (PresetRooms, Vec<String>) {
+/// Room per preset from the Tuner's measured costs (MB, cores per alt, in `PRESET_IDS` order) first, then the Measure benchmark, then the guesses.
+pub fn spec_rooms(ram_mb: f64, other_mb: f64, cores: u32, other_cores: f64, tuner: &[Option<(f64, f64)>; 3], measured: &MeasuredRooms) -> (PresetRooms, PresetSources) {
     let threads = cores;
     let cores = f64::from(cores.max(1));
-    let mut used = Vec::new();
-    let mut room = |id: &str, guess: (f64, f64)| {
-        let (mb, per_cores) = match measured.get(id).filter(|m| fits_pc(m, ram_mb, threads)) {
-            Some(m) => {
-                used.push(id.to_owned());
-                (m.per_mb, m.per_cores)
-            }
-            None => guess,
+    let room = |i: usize, guess: (f64, f64)| {
+        let bench = measured.get(PRESET_IDS[i]).filter(|m| fits_pc(m, ram_mb, threads)).map(|m| (m.per_mb, m.per_cores));
+        let (source, (mb, per_cores)) = match (tuner[i], bench) {
+            (Some(t), _) => (RoomSource::Tuner, t),
+            (None, Some(b)) => (RoomSource::Bench, b),
+            (None, None) => (RoomSource::Guess, guess),
         };
-        fit(ram_mb, other_mb, mb, 0).min(fit(cores, other_cores, per_cores, 0))
+        (fit(ram_mb, other_mb, mb, 0).min(fit(cores, other_cores, per_cores, 0)), source)
     };
-    let rooms = PresetRooms {
-        max_alts: room(PRESET_IDS[0], PER_CLIENT_MAX_ALTS),
-        balanced: room(PRESET_IDS[1], PER_CLIENT_BALANCED),
-        defaults: room(PRESET_IDS[2], PER_CLIENT_DEFAULTS),
-    };
-    (rooms, used)
+    let guesses = [PER_CLIENT_MAX_ALTS, PER_CLIENT_BALANCED, PER_CLIENT_DEFAULTS];
+    let [(max_alts, a), (balanced, b), (defaults, d)] = std::array::from_fn(|i| room(i, guesses[i]));
+    (PresetRooms { max_alts, balanced, defaults }, PresetSources { max_alts: a, balanced: b, defaults: d })
 }
 
 pub fn integrated(vram_mb: f64) -> bool {
@@ -686,7 +716,7 @@ mod tests {
 
     #[test]
     fn a_profile_round_trips() {
-        let v = Settings { fps_cap: 30, mem_restart_mb: 2048, fair_cap: true, ..Settings::default() };
+        let v = Settings { fps_cap: 30, mem_restart_mb: 2048, fair_cap: true, gpu: Gpu::HighPerformance, ..Settings::default() };
         let p = parse(&of(&v, Some(5), 1), &Settings::default()).unwrap();
         assert_eq!(p.fps_cap, Some(30));
         assert_eq!(p.mem_restart_mb, Some(2048));
@@ -737,8 +767,8 @@ mod tests {
 
     #[test]
     fn specs_fit_fewer_clients_as_presets_get_heavier() {
-        let (r, measured) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &MeasuredRooms::new());
-        assert!(measured.is_empty());
+        let (r, source) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &MeasuredRooms::new());
+        assert_eq!(source, PresetSources::default());
         assert_eq!(r.max_alts, 18);
         assert_eq!(r.balanced, 12);
         assert_eq!(r.defaults, 7);
@@ -748,29 +778,55 @@ mod tests {
     #[test]
     fn specs_of_a_full_pc_fit_none() {
         let none = MeasuredRooms::new();
-        assert_eq!(spec_rooms(8_192.0, 8_000.0, 4, 0.0, &none).0, PresetRooms::default());
-        assert_eq!(spec_rooms(16_384.0, 0.0, 4, 4.0, &none).0, PresetRooms::default(), "the CPU is full");
-        assert_eq!(spec_rooms(0.0, 0.0, 0, 0.0, &none).0, PresetRooms::default(), "nothing read");
+        assert_eq!(spec_rooms(8_192.0, 8_000.0, 4, 0.0, &NO_TUNER, &none).0, PresetRooms::default());
+        assert_eq!(spec_rooms(16_384.0, 0.0, 4, 4.0, &NO_TUNER, &none).0, PresetRooms::default(), "the CPU is full");
+        assert_eq!(spec_rooms(0.0, 0.0, 0, 0.0, &NO_TUNER, &none).0, PresetRooms::default(), "nothing read");
     }
+
+    const NO_TUNER: [Option<(f64, f64)>; 3] = [None; 3];
 
     #[test]
     fn a_measured_preset_replaces_only_its_guess_on_the_same_pc() {
         let m = Measured { per_mb: 1_000.0, per_cores: 0.5, at: 1, ram_mb: 16_384.0, cores: 12 };
         let rooms = MeasuredRooms::from([("maxAlts".to_owned(), m)]);
-        let (guessed, _) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &MeasuredRooms::new());
-        let (r, measured) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &rooms);
-        assert_eq!(measured, ["maxAlts"]);
+        let bench = PresetSources { max_alts: RoomSource::Bench, ..PresetSources::default() };
+        let (guessed, _) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &MeasuredRooms::new());
+        let (r, source) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &rooms);
+        assert_eq!(source, bench);
         assert_eq!(r.max_alts, 10, "RAM: (0.85 * 16384 - 3072) / 1000");
         assert_eq!((r.balanced, r.defaults), (guessed.balanced, guessed.defaults));
-        let close = spec_rooms(16_100.0, 3_072.0, 12, 0.5, &rooms);
-        assert_eq!(close.1, ["maxAlts"], "within 2 % of the RAM");
+        let close = spec_rooms(16_100.0, 3_072.0, 12, 0.5, &NO_TUNER, &rooms);
+        assert_eq!(close.1, bench, "within 2 % of the RAM");
         for (ram, cores) in [(32_768.0, 12), (16_384.0, 16)] {
-            let (other, measured) = spec_rooms(ram, 3_072.0, cores, 0.5, &rooms);
-            assert!(measured.is_empty(), "{ram} MB, {cores} threads: another PC");
-            assert_eq!(other, spec_rooms(ram, 3_072.0, cores, 0.5, &MeasuredRooms::new()).0);
+            let (other, source) = spec_rooms(ram, 3_072.0, cores, 0.5, &NO_TUNER, &rooms);
+            assert_eq!(source, PresetSources::default(), "{ram} MB, {cores} threads: another PC");
+            assert_eq!(other, spec_rooms(ram, 3_072.0, cores, 0.5, &NO_TUNER, &MeasuredRooms::new()).0);
         }
         let zero = MeasuredRooms::from([("maxAlts".to_owned(), Measured { per_mb: 0.0, ..m })]);
-        assert!(spec_rooms(16_384.0, 3_072.0, 12, 0.5, &zero).1.is_empty());
+        assert_eq!(spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &zero).1, PresetSources::default());
+    }
+
+    #[test]
+    fn the_tuner_beats_the_benchmark_which_beats_the_guess() {
+        let m = Measured { per_mb: 1_000.0, per_cores: 0.5, at: 1, ram_mb: 16_384.0, cores: 12 };
+        let rooms = MeasuredRooms::from([("maxAlts".to_owned(), m), ("balanced".to_owned(), m)]);
+        let tuner = [Some((500.0, 0.25)), None, None];
+        let (r, source) = spec_rooms(16_384.0, 3_072.0, 12, 0.5, &tuner, &rooms);
+        assert_eq!(source, PresetSources { max_alts: RoomSource::Tuner, balanced: RoomSource::Bench, defaults: RoomSource::Guess });
+        assert_eq!(r.max_alts, 21, "RAM: (0.85 * 16384 - 3072) / 500");
+        assert_eq!(r.balanced, 10);
+        assert_eq!(r.defaults, spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &MeasuredRooms::new()).0.defaults);
+        let (r, source) = spec_rooms(32_768.0, 3_072.0, 16, 0.5, &tuner, &rooms);
+        assert_eq!(source.max_alts, RoomSource::Tuner, "the Tuner's costs are this PC's already");
+        assert!(r.max_alts > 0);
+    }
+
+    #[test]
+    fn measured_rooms_saved_before_the_tuner_still_read() {
+        let old = r#"{"maxAlts":{"per_mb":1000.0,"per_cores":0.5,"at":1700000000000,"ram_mb":16384.0,"cores":12}}"#;
+        let rooms: MeasuredRooms = serde_json::from_str(old).unwrap();
+        assert_eq!(rooms["maxAlts"], Measured { per_mb: 1_000.0, per_cores: 0.5, at: 1_700_000_000_000, ram_mb: 16_384.0, cores: 12 });
+        assert_eq!(spec_rooms(16_384.0, 3_072.0, 12, 0.5, &NO_TUNER, &rooms).1.max_alts, RoomSource::Bench);
     }
 
     #[test]
@@ -930,7 +986,7 @@ mod tests {
         use crate::model::{ClientMetrics, SystemUsage};
         let m = |cpu, mb, gpu| ClientMetrics {
             instance_id: String::new(), pid: 1, cpu_pct: Some(cpu), memory_mb: mb, private_mb: mb * 2.0,
-            read_bps: None, write_bps: None, gpu_pct: gpu, gpu_mem_mb: None,
+            read_bps: None, write_bps: None, gpu_pct: gpu, gpu_mem_mb: None, fps: None, fps_low: None, frame_why: None,
         };
         let round = |gpu| Round {
             games: vec![(m(5.0, 1000.0, gpu), true), (m(20.0, 2000.0, Some(30.0)), false)],
@@ -953,7 +1009,7 @@ mod tests {
         use crate::model::{ClientMetrics, SystemUsage};
         let m = |cpu| ClientMetrics {
             instance_id: String::new(), pid: 1, cpu_pct: Some(cpu), memory_mb: 500.0, private_mb: 600.0,
-            read_bps: None, write_bps: None, gpu_pct: None, gpu_mem_mb: None,
+            read_bps: None, write_bps: None, gpu_pct: None, gpu_mem_mb: None, fps: None, fps_low: None, frame_why: None,
         };
         let mut games = vec![(m(50.0), false)];
         games.extend((0..5).map(|_| (m(5.0), true)));

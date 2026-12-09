@@ -175,9 +175,10 @@ async fn start(app: &AppHandle, link: &Secret) -> Result<()> {
     if s.update.installing() {
         return Err(AppError::Invalid(tr!("Roblox is being installed. Launch again once it is done.")));
     }
+    s.bulk.check_user_launch()?;
     let _held = client_settings::LOCK.lock().await;
     let (exe, _, self_updates) = update::launch_client(&s).await?;
-    let (exe, skipped) = tokio::task::block_in_place(|| crate::mods::runtime::prepare(&s, exe, self_updates));
+    let (exe, skipped) = tokio::task::block_in_place(|| crate::mods::runtime::prepare(&s, exe, self_updates, s.db.settings().map(|v| v.gpu).unwrap_or_default()));
     if let Some(why) = skipped {
         log::info!("Modpacks not applied to a link from the browser: {why}");
     }
@@ -194,8 +195,11 @@ async fn start(app: &AppHandle, link: &Secret) -> Result<()> {
             via_bootstrapper: exe.bootstrapper,
             warning: None,
             fps_cap: None,
+            fps_in_force: None,
+            fps_source: Default::default(),
             pid_start: Some(pid_start),
             universe_id: None,
+            gpu: crate::mods::lanes::of(&exe.path),
         };
         let (app, target) = (app.clone(), super::uri::target_of_player_uri(link.expose()));
         std::thread::spawn(move || follow(&app, info, target, since));

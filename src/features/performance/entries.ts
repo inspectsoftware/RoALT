@@ -50,6 +50,10 @@ export const PERFORMANCE_ENTRIES: readonly Entry[] = [
   { id: "lowestFrm", ...flags, label: "performance.lowestFrm", hint: "performance.hintLowestFrm", field: "renderFlags.lowestFrm", control: { kind: "switch" }, aliases: ["frm"] },
   { id: "pauseVoxelizer", ...flags, label: "performance.pauseVoxelizer", hint: "performance.hintPauseVoxelizer", field: "renderFlags.pauseVoxelizer", control: { kind: "switch" }, aliases: ["voxel"] },
   { id: "customFlags", place: perf, label: "flags.title", hint: (c) => (c.s.customFlagsScope === "account" ? "flags.hintAccount" : "flags.hint"), more: "flags.more", field: ["customFlags", "customFlagsScope"], control: { kind: "custom" }, aliases: ["fflags", "fastflags", "flags", "ClientAppSettings", "bloxstrap"], risk: "customFlags" },
+  {
+    id: "gpu", place: perf, when: (c) => c.gpus, label: "settings.gpu", hint: "performance.gpuShort", more: "settings.gpuHint", field: "gpu", aliases: ["graphics card", "gpu", "igpu", "dgpu", "nvidia", "radeon", "intel", "laptop", "battery"],
+    control: { kind: "segmented", options: [{ value: "auto", label: "performance.gpuAuto" }, { value: "powerSaving", label: "performance.gpuPowerSaving" }, { value: "highPerformance", label: "performance.gpuHighPerformance" }] },
+  },
   { id: "minimize", place: perf, label: "settings.minimize", hint: "performance.hintMinimize", more: "settings.minimizeHint", field: "minimizeOnLaunch", control: { kind: "switch" }, aliases: ["hide"] },
   { id: "tinyOnLaunch", place: perf, label: "performance.tinyOnLaunch", hint: "performance.hintTinyOnLaunch", field: "tinyOnLaunch", control: { kind: "switch" }, aliases: ["micro", "small", "tiny window size", "width", "height"] },
   { id: "mute", place: perf, label: "performance.muteOnLaunch", hint: "performance.hintMuteOnLaunch", field: "muteOnLaunch", control: { kind: "switch" }, aliases: ["sound", "audio"] },
@@ -61,6 +65,24 @@ export const PERFORMANCE_ENTRIES: readonly Entry[] = [
   },
   { id: "fairCap", place: perf, label: "settings.fairCap", hint: "performance.fairCapShort", more: "settings.fairCapHint", field: "fairCap", control: { kind: "switch" }, aliases: ["cpu"] },
   { id: "loadShield", place: perf, label: "settings.loadShield", hint: "performance.loadShieldShort", more: "settings.loadShieldHint", field: "loadShield", control: { kind: "switch" }, aliases: ["loading", "join", "boost"] },
+  { id: "frameTiming", place: perf, label: "settings.frameTiming", hint: "performance.frameTimingShort", more: "settings.frameTimingHint", field: "frameTiming", control: { kind: "switch" }, aliases: ["fps", "frame rate", "1% low", "stutter", "presentmon"] },
+  {
+    id: "tuner", place: perf, label: "settings.tuner", hint: "performance.tunerShort", more: "settings.tunerHint", field: "tuner.mode",
+    control: { kind: "segmented", options: [{ value: "off", label: "common.off" }, { value: "watch", label: "settings.tunerWatch" }, { value: "auto", label: "settings.tunerAuto" }] },
+    aliases: ["main", "main first", "stutter", "1% low", "smooth", "room", "priority", "boost"],
+  },
+  {
+    id: "tunerAim", place: perf, parent: "tuner", when: (c) => c.s.tuner.mode !== "off", label: "settings.tunerAim", more: "settings.tunerAimHint", field: "tuner.aim",
+    control: { kind: "segmented", options: [{ value: "strict", label: "settings.tunerStrict" }, { value: "balanced", label: "settings.tunerBalanced" }, { value: "relaxed", label: "settings.tunerRelaxed" }] },
+  },
+  {
+    id: "tunerPicks", place: perf, parent: "tuner", when: (c) => c.s.tuner.mode !== "off", label: "settings.tunerPicks", hint: "settings.tunerPicksHint", control: { kind: "custom" },
+    aliases: ["pick", "suggestion", "new alts", "fps cap", "graphics card"],
+  },
+  {
+    id: "tunerForget", place: perf, parent: "tuner", when: (c) => c.s.tuner.mode !== "off", label: "settings.tunerForget", hint: "settings.tunerForgetHint", control: { kind: "action" },
+    aliases: ["forget", "reset", "relearn", "start over"],
+  },
   { id: "spread", place: perf, label: "settings.spread", more: "settings.spreadHint", field: "autoSpread", control: { kind: "switch" }, aliases: ["affinity", "cores"] },
   {
     id: "trim", place: perf, label: "settings.trim", hint: "performance.trimShort", more: ["settings.trimHint", "settings.commitStays"], field: "trimEveryMin",

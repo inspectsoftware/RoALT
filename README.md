@@ -298,6 +298,10 @@ and play. You approve every device on the PC, and it's end-to-end encrypted. [Wh
 | ⏲️ **Automation** | Minimize each new client on launch. Auto-shutdown timer: close the clients and shut the PC down at a set time (survives a RoALT restart, can be cancelled). Hourly Roblox log cleaner (logs older than a day or over 50 MB). Open logs button; RoALT's own logs rotate at 5 MB. |
 | 🔗 **Default Roblox launcher** | Pick what opens `roblox://` and `roblox-player:` links on this PC: Roblox, a bootstrapper RoALT finds (Bloxstrap, Fishstrap, Froststrap, Voidstrap, or any other holding the links), or RoALT. RoALT launches your accounts through the one picked. With RoALT, Play on roblox.com starts the game at once (multi-instance keeps working) and Roblox links fill in Play so you pick the account. RoALT takes the links back after a Roblox update; uninstalling RoALT gives them back to the program they came from. |
 | ⚙️ **Launch control** | Custom launch arguments (default and per account, checked before use and never logged), a cooldown between launches, a configurable close grace (1–60 s). |
+| 🎛️ **Tuner** | Keeps your **MAIN** account's game smooth while alts run (Settings › Performance › Tuner). **Watch** (the default) measures MAIN's real frame times and logs what it would do; **Auto** also boosts MAIN, keeps alts off MAIN's best cores and, when MAIN gets choppy, holds the alts back step by step and eases them off again. Aim: Strict, Balanced or Relaxed. **Tune now**: a one-minute **Quick check** of what your running alts cost MAIN, or **Find my limit**, which launches accounts one at a time until MAIN, memory, CPU or GPU hits a limit. It learns what each alt costs on your PC, and the presets use that instead of estimates. It may suggest a lighter FPS cap or graphics card for new alts in a game, only for settings you left unset. With a MAIN marked, Home puts MAIN on a stage with its FPS, 1% low and frame-time graph, and the Tuner in a side panel. |
+| ⏱️ **Frame timing** | Real FPS and 1% low per client on Home and in Monitor, from the frame events Windows already logs (the data PresentMon uses), without touching the client. Needs one-time access: **Allow** in Settings › Performance › Frame timing, then sign out of Windows and in. Vulkan and OpenGL clients send no frame data. |
+| 🎮 **Graphics card** | On PCs with two graphics cards, an account's Overrides can ask Windows for **Power saving** or **High performance**, through RoALT's own linked copy of Roblox. Roblox makes the final choice; the client card shows the card it really uses. |
+| 🤖 **AI agents (MCP)** | Off by default. Let AI apps see (Read), run (Manage) or play (Play) your clients. [How to set it up](#-quick-start). |
 | 🎚️ **Limits** | Per client: CPU cap, efficiency mode, core affinity, working-set trim (every N minutes and sooner if a background client grows, or "Page memory out now"). A trim lowers the Memory column for a while; commit size doesn't change. Adaptive manager for background clients; a limit you set on a client wins for that limit. **Memory throttle**: a client whose commit size is over a limit gets a CPU cap, which lowers its frame rate, until it drops under 90 % of the limit. It doesn't free memory; only **Restart on high memory** does, and that disconnects the client. |
 | 🎞️ **FPS cap & graphics** | A default frame-rate cap (5–360), a per-account override and a per-launch one under Play's More options (a rejoin keeps it), plus the lowest graphics for every client (on by default). Set through Roblox's own Maximum Frame Rate and Graphics Quality just before each client starts; your own Roblox settings are put back once it has read them, and again when such a client closes (or when RoALT next starts, if it wasn't running then). Everything performance-related lives in **Settings › Performance**. |
 | 🪶 **Lighter rendering** | Clients RoALT starts get low geometry detail and the graphics flags below (on by default): less GPU time and memory per client. Written just before each client starts and put back once it has read them; skipped under a bootstrapper. |
@@ -403,6 +407,38 @@ Pick several accounts to launch a batch. Under **More options**, turn on **Same 
 
 In **Settings → Launching**, turn on **Auto-rejoin** (and, if you like, **Auto-restart**). Open **Monitor**
 (`Ctrl+6`) to see what each client uses, and **Discord** (`Ctrl+7`) to get alerts on your phone.
+
+</details>
+
+<details>
+<summary><b>6. (Optional) Control RoALT from an AI agent</b></summary>
+<br>
+
+RoALT can be an MCP server, so AI apps such as Claude Desktop, Claude Code, Cursor or VS Code can see and run your
+clients. It is **off** by default. In **Settings › Remote › AI agents (MCP)**, pick how far an agent may go:
+
+| Level | The agent can |
+|---|---|
+| **Read** | See accounts, running clients, games, PC usage, favourites and recent activity (`status`, `recent_activity`). |
+| **Manage** | Also launch accounts, batches and favourites, rejoin, move to another server, close, tile, show or minimize windows, set limits and anti-AFK, trim memory, and stop or retry relaunches. |
+| **Play** | Also take screenshots of a client, click in it, hold W/A/S/D/Space, turn the camera and press E, F, Q, R, G, 1–9, Shift or Tab. RoALT asks first. |
+
+Then connect your AI app with one of the buttons on the same row:
+
+- **Copy Claude Code command** gives `claude mcp add roalt -- "<path to RoALT.exe>" --mcp`; paste it into a terminal.
+- **Copy JSON config** gives the `mcpServers` entry for Claude Desktop, Cursor or VS Code; paste it into that app's MCP settings.
+
+The agent starts RoALT in the tray if it isn't running. Changing the level applies at once; reconnect the agent to
+see the new tools. The connection is a named pipe only your Windows user can open: no network port, nothing leaves the PC
+except what your AI app sends to its own service.
+
+What an agent can't do: read cookies or the vault, add or remove accounts, change settings, stop everything or shut the PC
+down, or unlock an account Roblox locked (that needs you). Clients you hold with **Take control** and locked accounts are
+refused. In Play, an agent acts only after you've been away from the mouse and keyboard for 10 seconds, and your own input
+takes over at once. Every action shows in Activity and as a small notice in RoALT.
+
+Agents work in steps (look, think, act), a few seconds each: fine for menus, idle games, walking to an NPC and clicking,
+too slow for fast games. **Roblox's rules ban bots**: accounts an agent plays on can be banned, and that's on you.
 
 </details>
 

@@ -3,6 +3,62 @@
 What changed in each RoALT release. Patch releases between these list their commits on
 [GitHub Releases](https://github.com/inspectsoftware/RoALT/releases).
 
+## 1.7.0 (2026-12-09)
+
+### New
+
+- **The Tuner.** Keeps your MAIN account's game smooth while alts run. It reads MAIN's real frame
+  times and, when MAIN gets choppy, holds the alts back step by step, then eases them off again
+  once MAIN is smooth. It learns what each alt costs on your PC. Pick Off, **Watch** (measures and
+  logs what it would do, changes nothing; the default) or **Auto** in Settings › Performance ›
+  Tuner, with an Aim of Strict, Balanced or Relaxed. It needs an account marked MAIN. Auto also
+  gives MAIN's client priority, keeps the alts off MAIN's best cores and puts loading alts in
+  efficiency mode. Fair cap and load shield keep working alongside it.
+- **Tune now.** **Quick check** (about a minute) measures how much your running alts cost MAIN's
+  frames. **Find my limit** launches the accounts you pick one at a time and stops at the first
+  limit it hits (MAIN choppy, memory, CPU or GPU), so you know how many alts this PC really fits.
+  The performance presets then use these measurements instead of estimates.
+- **Picks for new alts.** When the Tuner measures that a lower FPS cap or the other graphics card
+  makes alts lighter in a game, Home suggests it. **Use for new alts** applies it only to settings
+  you left unset, never to MAIN or Full quality accounts. Remove picks in Settings › Performance.
+- **New Home.** With a MAIN marked, MAIN gets its own stage at the top: its picture, FPS, 1% low,
+  frame-time graph and what's slowing it. The alts stay in the card grid below, and the Tuner sits
+  in a side panel (a strip on narrow windows). Without a MAIN, Home looks as before. "Make MAIN"
+  is in a client's menu.
+- **Frame timing.** Real FPS and 1% low for every client, on cards and in Monitor, read from the
+  frame events Windows already logs (the same data PresentMon uses), without touching the client.
+  Windows needs one-time access: press **Allow** in Settings › Performance › Frame timing, then sign
+  out of Windows and back in. Clients drawing with Vulkan or OpenGL send no frame data.
+- **Graphics card per account.** On PCs with two graphics cards, such as gaming laptops, an
+  account's Overrides tab can ask for **Power saving** or **High performance**, to keep alts off
+  the fast card. Roblox makes the final choice; the card shows the one it really uses.
+- **AI agents (MCP).** AI apps like Claude or Cursor can see and run your clients through RoALT.
+  Off by default; Settings › Remote › AI agents (MCP). **Read** shows accounts, clients and
+  activity, **Manage** also launches, rejoins, moves and closes clients, and **Play** (asks first)
+  also takes screenshots, clicks and presses keys in a client. Copy the config or the Claude Code
+  command from the same row. Clients under Take control and locked accounts are refused, an agent
+  only plays while you've been away from the mouse and keyboard for 10 seconds, and every action
+  shows in Activity. Roblox's rules ban bots: Play is at your own risk.
+- **Locked accounts.** When Roblox locks an account for suspicious activity or wants a human check,
+  RoALT now notices it at launch, in the client and on sign-in checks, and stops relaunching,
+  restarting and batch-launching it. **Unlock on roblox.com** opens it in Browse; once it's
+  unlocked, it goes back to normal.
+- **Tuner alert (off by default).** Discord and phone alerts can tell you when MAIN stays choppy
+  with every alt held back, and when Find my limit ends (Discord › Tuner: MAIN choppy). The Remote
+  dashboard shows the Tuner's state and MAIN's FPS.
+
+### Changed
+
+- **Background clients go easier on the disk.** Efficiency mode now also gives a client low disk
+  priority, so alts get in the way of MAIN's loading less.
+- **Smarter core placement.** With auto-spread on, background clients on Ryzen CPUs with two core
+  dies stay inside one die, and RoALT knows which cores are best (the 3D V-Cache die, or Intel's
+  P-cores) for the Tuner to keep for MAIN.
+- **Anti-AFK timing varies a little.** Presses now land up to 20% early instead of at a fixed
+  interval.
+- **Roblox leftovers cleaned up.** At start, RoALT deletes temporary folders that closed Roblox
+  clients left behind.
+
 ## 1.6.0 (2026-12-07)
 
 ### New

@@ -5,6 +5,7 @@ import type {
   JoinCandidate, LaunchTarget, MultiInstanceStatus, NightReport, ParsedInput, Presence, PrivateServer, PrivateServerPage, ServerOrder, ServerPage,
   RobloxClient, RobloxLauncher, SecurityEvent, Settings, VaultMode,
 } from "../api";
+import type { GpuAdapter } from "../bindings/GpuAdapter";
 import type { ModItem } from "../bindings/ModItem";
 import type { ModsLast } from "../bindings/ModsLast";
 import type { ModsList } from "../bindings/ModsList";
@@ -12,6 +13,18 @@ import type { GroupDefaults } from "../bindings/GroupDefaults";
 import type { PlaytimeDay } from "../bindings/PlaytimeDay";
 import type { ReasonAdvice } from "../bindings/ReasonAdvice";
 import type { RobuxTransaction } from "../bindings/RobuxTransaction";
+import type { Exempt } from "../bindings/Exempt";
+import type { FrameWhy } from "../bindings/FrameWhy";
+import type { CheckResult } from "../bindings/CheckResult";
+import type { RampEnd } from "../bindings/RampEnd";
+import type { RampPlan } from "../bindings/RampPlan";
+import type { LaunchPick } from "../bindings/LaunchPick";
+import type { SuggestionChoice } from "../bindings/SuggestionChoice";
+import type { TunerPick } from "../bindings/TunerPick";
+import type { TunerDecision } from "../bindings/TunerDecision";
+import type { TunerPhase } from "../bindings/TunerPhase";
+import type { TunerRun } from "../bindings/TunerRun";
+import type { TunerStatus } from "../bindings/TunerStatus";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -71,11 +84,11 @@ let settings: Settings = {
   theme: "dark", accent: "", look: { base: "dark", colors: {} }, corners: 100, backgroundDim: 60, backgroundMotion: "focused", density: "detailed", autoLockMinutes: 15, lockOnSessionLock: true, clipboardClearSeconds: 30, cacheMinutes: 10,
   multiInstance: true, protectSharedLogin: true, launchDelayMs: 6000, autoRejoin: false, autoRestartOnCrash: false, stayAwake: true,
   breakerMax: 3, breakerWindowMin: 10, closeGraceS: 5, launchArgs: "", closeToTray: false,
-  memRestartMb: 0, memThrottle: { mb: 0, cpuCap: 10 }, memPressureClosePct: 0, trimEveryMin: 0, autoSpread: false, fairCap: false, loadShield: false,
+  memRestartMb: 0, memThrottle: { mb: 0, cpuCap: 10 }, memPressureClosePct: 0, trimEveryMin: 0, autoSpread: false, fairCap: false, loadShield: false, tuner: { mode: "auto", aim: "balanced" }, frameTiming: true, gpu: "auto",
   adaptive: { enabled: false, background: { cpuCap: 25, eco: true, trimEveryMin: null, affinity: null } }, bandwidthKbps: 0,
   antiAfk: { enabled: false, intervalMin: 15 },
-  discord: { crash: true, hang: true, memRestart: true, disconnect: true, restart: true, breaker: true, batchDone: true, launch: false, signIn: true, throttle: false, update: true, pc: false, statusEveryMin: 0, ping: "", pingLevel: "urgent", reportAt: "", vault: false },
-  autoUpdate: false, restartFleetForUpdates: false, stuckDetect: false, selfUpdate: true, tabLayout: "top", discordPresence: true, discordRpc: { showGame: true, showCount: true, showElapsed: true, showButtons: true, customDetails: "", customState: "", activity: "playing", statusText: "app", image: "logo", imageUrl: "", imageText: "", idleDetails: "", idleState: "", onlyInGame: false, button1Label: "", button1Url: "", button2Label: "", button2Url: "" }, onlineCount: true, news: true, restartEveryH: 0, closeAfterH: 0, showSponsor: true, signInWatch: true, refreshSessions: false, toggleHotkey: "", tileHotkey: "", minimizeHotkey: "", nextClientHotkey: "", prevClientHotkey: "", minimizeOnLaunch: false, microWidth: 320, microHeight: 240, tinyOnLaunch: false, panicHotkey: "", cleanLogs: false, fpsCap: 0, lowGraphics: true, skipSplash: false, seasonal: true, protectMain: true, muteOnLaunch: false, windowLayout: "off", windowTitles: "off", streamerMode: false, layoutMonitor: "", keepSpots: false, lighterRendering: true, renderFlags: { msaa: "x1", texture: "lowest", mode: "default", graySky: false, noGrass: true, lowestFrm: true, pauseVoxelizer: false },
+  discord: { crash: true, hang: true, memRestart: true, disconnect: true, restart: true, breaker: true, batchDone: true, launch: false, signIn: true, throttle: false, update: true, pc: false, statusEveryMin: 0, ping: "", pingLevel: "urgent", reportAt: "", vault: false, tuner: false },
+  autoUpdate: false, restartFleetForUpdates: false, stuckDetect: false, selfUpdate: true, tabLayout: "top", discordPresence: true, discordRpc: { showGame: true, showCount: true, showElapsed: true, showButtons: true, customDetails: "", customState: "", activity: "playing", statusText: "app", image: "logo", imageUrl: "", imageText: "", idleDetails: "", idleState: "", onlyInGame: false, button1Label: "", button1Url: "", button2Label: "", button2Url: "" }, onlineCount: true, news: true, restartEveryH: 0, closeAfterH: 0, showSponsor: true, signInWatch: true, refreshSessions: false, mcpAccess: "off", toggleHotkey: "", tileHotkey: "", minimizeHotkey: "", nextClientHotkey: "", prevClientHotkey: "", minimizeOnLaunch: false, microWidth: 320, microHeight: 240, tinyOnLaunch: false, panicHotkey: "", cleanLogs: false, fpsCap: 0, lowGraphics: true, skipSplash: false, seasonal: true, protectMain: true, muteOnLaunch: false, windowLayout: "off", windowTitles: "off", streamerMode: false, layoutMonitor: "", keepSpots: false, lighterRendering: true, renderFlags: { msaa: "x1", texture: "lowest", mode: "default", graySky: false, noGrass: true, lowestFrm: true, pauseVoxelizer: false },
   askBrowserLinks: false, customFlags: {}, customFlagsScope: "global", lockPurchases: true, rolimonsValues: false,
   allowPublicNetworks: true, language: "", modsOn: true, modsAck: false, onboarded: false,
   remote: { enabled: false, pcName: "", blockOnPublicNetwork: false, relayUrl: "wss://remote.roalt.dev/ws/remote", allowViewPreviews: true, alerts: false },
@@ -129,6 +142,8 @@ let webhook: { id: string; token: string } | null = null;
 const WEBHOOK = /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/(\d{1,25})\/([A-Za-z0-9_-]{1,128})$/;
 const discordStatus = () => ({ configured: webhook !== null, webhook: webhook && `…${webhook.id.slice(-4)}` });
 let bandwidthActive = false;
+let frameAccess: "none" | "allowed" | "yes" = "yes";
+const frameTiming = () => (frameAccess === "none" ? "needsAccess" : frameAccess === "allowed" ? "signOut" : !settings.frameTiming ? "idle" : instances.some((i) => i.state !== "exited") ? "on" : "idle");
 const measuredRooms = new Set<string>();
 const dismissedInsights = new Set<string>();
 const osState: Record<string, { ok: boolean; undo: boolean }> = { commit: { ok: false, undo: false }, powerPlan: { ok: false, undo: false }, backgroundRecording: { ok: false, undo: false } };
@@ -149,8 +164,192 @@ function fakeMetrics() {
       writeBps: age < 2 ? null : 5_000 + 60_000 * wave(9),
       gpuPct: age < 2 ? null : 1 + 6 * wave(11),
       gpuMemMb: 190 + 40 * wave(29),
+      fps: frameTiming() !== "on" || age < 20 || i.accountId === 3 ? null : (i.limits.eco ? 20 : 58) + 4 * wave(13),
+      fpsLow: frameTiming() !== "on" || age < 20 || i.accountId === 3 ? null : (i.limits.eco ? 12 : 41) + 6 * wave(17),
+      frameWhy: frameTiming() === "idle" || (frameTiming() === "on" && age < 20) ? null
+        : frameTiming() === "on" ? (i.accountId === 3 ? "noDxgi" as const : null) : "noAccess" as const,
     };
   });
+}
+const TUNER_PHASES: Record<string, TunerPhase> = {
+  learning: "learning", steady: "steady", protecting: "protecting", easing: "easing", notalts: "notAlts", cpu: "protecting", watch: "protecting",
+  ratelimited: "protecting", oldcaps: "steady", flapping: "easing", eco: "protecting",
+};
+const FORGET_LEARN_MS = 20_000;
+let tunerForgotAt: number | null = null;
+const CHECK_MS = 8000;
+const MEASURING = "RoALT is measuring. Wait or press Stop.";
+const CHECK_STEPS = 5;
+let checkRun: { started: number; stopped: boolean } | null = null;
+let checkDone: { atMs: number; check: CheckResult } | null = null;
+function checkProgress(now: number): TunerRun | null {
+  if (!checkRun) return null;
+  const elapsed = now - checkRun.started;
+  return { kind: "check", step: Math.min(CHECK_STEPS, Math.floor(elapsed / (CHECK_MS / CHECK_STEPS)) + 1), of: CHECK_STEPS, etaS: Math.max(0, Math.ceil((CHECK_MS - elapsed) / 1000)) };
+}
+const CHECKABLE: ReadonlySet<TunerPhase> = new Set(["learning", "steady", "protecting", "easing", "notAlts"]);
+async function quickCheck() {
+  if (checkRun) return fail("invalid", "A Quick check is already running.");
+  const now = tunerStatus();
+  if (!CHECKABLE.has(now.phase)) return fail("invalid", "Start MAIN and let it reach a game first.");
+  if (now.cpuOnly) return fail("invalid", "Quick check needs MAIN's frame times, and they aren't coming in.");
+  checkRun = { started: Date.now(), stopped: false };
+  void emit("tuner://changed");
+  while (!checkRun.stopped && Date.now() - checkRun.started < CHECK_MS) {
+    await sleep(CHECK_MS / CHECK_STEPS);
+    void emit("tuner://changed");
+  }
+  const check: CheckResult = checkRun.stopped
+    ? { verdict: "stopped", costPct: null, spreadPct: null, unfrozen: [] }
+    : { verdict: "costs", costPct: 18, spreadPct: 4, unfrozen: [3] };
+  checkDone = { atMs: Date.now(), check };
+  checkRun = null;
+  void emit("tuner://changed");
+  if (check.verdict === "costs") void emit("tuner://costs");
+  return null;
+}
+const RAMP_STEP_MS = 2700;
+const RAMP_LADDER = [60, 30, 20, 15, 10];
+let rampRun: { started: number; stopped: boolean; plan: RampPlan } | null = null;
+let rampSteps: { atMs: number; accountId: number; pick: TunerPick | null }[] = [];
+let rampDone: { atMs: number; end: RampEnd; n: number } | null = null;
+function rampProgress(now: number): TunerRun | null {
+  if (!rampRun) return null;
+  const of = rampRun.plan.accountIds.length;
+  const step = Math.min(of, Math.floor((now - rampRun.started) / RAMP_STEP_MS) + 1);
+  return { kind: "ramp", step, of, etaS: (of - step + 1) * 90 };
+}
+const RAMPABLE: ReadonlySet<TunerPhase> = new Set(["steady", "protecting", "easing", "noAlts"]);
+async function findLimit(plan: RampPlan) {
+  if (checkRun || rampRun) return fail("invalid", MEASURING);
+  const now = tunerStatus();
+  if (now.phase === "learning" || now.phase === "notAlts") return fail("invalid", "Let the Tuner learn what is usual for MAIN first, about 20 seconds.");
+  if (!RAMPABLE.has(now.phase)) return fail("invalid", "Start MAIN and let it reach a game first.");
+  if (now.cpuOnly) return fail("invalid", "Find my limit needs MAIN's frame times, and they aren't coming in.");
+  if (!plan.accountIds.length) return fail("invalid", "Pick at least one account.");
+  const running = now.alts.length;
+  rampRun = { started: Date.now(), stopped: false, plan };
+  rampSteps = [];
+  rampDone = null;
+  void emit("tuner://changed");
+  void (async () => {
+    const run = rampRun!;
+    const over = plan.accountIds.length >= 3 ? plan.accountIds.length - 1 : plan.accountIds.length;
+    for (const [k, accountId] of plan.accountIds.slice(0, over).entries()) {
+      await sleep(RAMP_STEP_MS);
+      if (run.stopped) break;
+      const pick = plan.alternate ? { fpsCap: RAMP_LADDER[k % RAMP_LADDER.length], gpu: GPUS.length > 1 ? (k % 2 ? "highPerformance" as const : "powerSaving" as const) : null } : null;
+      rampSteps.push({ atMs: Date.now(), accountId, pick });
+      void emit("tuner://changed");
+    }
+    if (!run.stopped && over < plan.accountIds.length) await sleep(RAMP_STEP_MS);
+    rampDone = { atMs: Date.now(), end: run.stopped ? "stopped" : over < plan.accountIds.length ? "smooth" : "allFit", n: running + rampSteps.length };
+    rampRun = null;
+    void emit("tuner://changed");
+  })();
+  return null;
+}
+let launchPicks: LaunchPick[] = [];
+let suggestAnswered: { atMs: number; pick: TunerPick | null } | null = null;
+const SUGGESTED: TunerPick = { fpsCap: 20, gpu: "powerSaving" };
+function answerSuggestion(id: string, choice: SuggestionChoice) {
+  const g = tunerStatus().suggestion;
+  if (!g || g.id !== id) return fail("invalid", "This suggestion is no longer there.");
+  suggestAnswered = { atMs: Date.now(), pick: choice === "useNew" ? g.pick : null };
+  if (choice === "useNew") launchPicks = [...launchPicks.filter((p) => p.universeId !== g.universeId), { universeId: g.universeId!, placeId: g.placeId, fpsCap: g.pick.fpsCap, gpu: g.pick.gpu, at: Date.now() }];
+  void emit("tuner://changed");
+  return null;
+}
+function tunerPick(accountId: number, universeId: number | null) {
+  const a = find(accountId);
+  return settings.tuner.mode === "off" || a?.main || a?.fullQuality ? undefined : launchPicks.find((p) => p.universeId === universeId);
+}
+const MAIN_WHY: Record<string, FrameWhy> = { vulkan: "noDxgi", minimized: "minimized", loading: "loading", denied: "noAccess", slow: "ok", held: "off" };
+function tunerStatus(): TunerStatus {
+  const ask = new URLSearchParams(location.search);
+  const scene = ask.get("tuner") ?? "demo";
+  const mainArg = ask.get("main") ?? "";
+  const why: FrameWhy = scene === "cpu" ? "off" : MAIN_WHY[mainArg] ?? "ok";
+  const mode = settings.tuner.mode;
+  const running = instances.filter((i) => i.state !== "exited");
+  const marked = accounts.some((a) => a.main);
+  const main = running.find((i) => accounts.find((a) => a.id === i.accountId)?.main);
+  const alts = running.filter((i) => i !== main);
+  const relearning = tunerForgotAt !== null && Date.now() - tunerForgotAt < FORGET_LEARN_MS;
+  const phase: TunerPhase =
+    mode === "off" ? "off" : !marked ? "noMain" : !main ? "mainNotRunning" : mainArg === "held" ? "mainHeld" : why === "loading" ? "mainLoading"
+      : rampRun ? "ramping" : alts.length === 0 ? "noAlts" : checkRun ? "checking" : relearning ? "learning" : (TUNER_PHASES[scene] ?? "steady");
+  const protecting = phase === "protecting" || phase === "easing";
+  const frames = why === "ok";
+  const cpuOnly = why === "noDxgi" || why === "noAccess" || why === "off" ? why : null;
+  const slow = mainArg === "slow";
+  const now = Date.now();
+  const avg = slow ? 125 : 16.7;
+  const history = Array.from({ length: 60 }, (_, k) => ({
+    at: now - (60 - k) * 1000, frames: frames ? Math.round(1000 / avg) : 0, avgMs: frames ? avg + Math.sin(k / 4) : 0, p99Ms: frames ? avg * 1.3 + (k % 17 === 0 ? 40 : 0) : 0, maxMs: frames ? avg * 1.5 + (k % 17 === 0 ? 60 : 0) : 0,
+    cpuPct: 55 + 10 * Math.sin(k / 9), levelSum: protecting && mode === "auto" && k > 40 ? 2 * alts.length : 0,
+  }));
+  const decision = (kind: TunerDecision["kind"], agoS: number, extra: Partial<TunerDecision> = {}): TunerDecision => ({
+    id: 0, atMs: now - agoS * 1000, kind, would: mode === "watch", instanceId: null, accountId: null, from: 0, to: 0, cap: null, n: 0, cause: null, effect: null, context: null, relearn: null, check: null, ramp: null, pick: null, ...extra,
+  });
+  const one = (i: Instance, from: number, to: number) => ({ instanceId: i.id, accountId: i.accountId, from, to, n: 1 });
+  const cause = !frames ? { signal: "cpu" as const, value: 93, usual: 75, threshold: 90 }
+    : slow ? { signal: "rate" as const, value: 8, usual: 60, threshold: 51 } : { signal: "tail" as const, value: 41, usual: 21, threshold: 31.5 };
+  const squeeze = (agoS: number) => decision("squeeze", agoS, { n: alts.length, to: 2, cause, effect: mode === "auto" && frames ? { afterS: 12, tailBefore: 41, tailAfter: 24 } : null });
+  const easeGap = Math.min(15, 80 / Math.max(1, alts.length));
+  const episode: TunerDecision[] = scene === "demo"
+    ? [squeeze(140), ...(mode === "auto" ? alts.map((i, k) => decision("ease", 110 - k * easeGap, one(i, 2, 0))) : []), decision("released", 110 - alts.length * easeGap)]
+    : scene === "learning" ? []
+    : [
+        squeeze(protecting && scene !== "easing" && scene !== "flapping" ? 8 : 45),
+        ...(phase === "easing" && mode === "auto" ? [decision("ease", 20, one(alts[0], 2, 0))] : []),
+        ...(scene === "notalts" ? [decision("notAlts", 30, { n: alts.length, from: 2, to: 1, context: "game", effect: { afterS: 12, tailBefore: 38, tailAfter: 37 } })] : []),
+        ...(scene === "flapping" ? [decision("flapping", 6)] : []),
+        ...(scene === "ratelimited" ? [decision("rateLimited", 4)] : []),
+        ...(scene === "oldcaps" ? [decision("oldCaps", 50, { n: 2 })] : []),
+        ...(scene === "cpu" ? [decision("cpuOnly", 70)] : []),
+        ...(mainArg === "held" ? [decision("paused", 3)] : []),
+      ];
+  const forgot = tunerForgotAt === null ? [] : [decision("relearned", (now - tunerForgotAt) / 1000, { relearn: "asked" })];
+  const checked = !checkDone ? [] : [decision("checked", (now - checkDone.atMs) / 1000, {
+    would: false, n: alts.length - 1, check: checkDone.check,
+    effect: checkDone.check.verdict === "costs" ? { afterS: 50, tailBefore: 24, tailAfter: 19.7 } : null,
+  })];
+  const ramped = [
+    ...rampSteps.map((r, k) => decision("rampStep", (now - r.atMs) / 1000, { would: false, accountId: r.accountId, n: alts.length - rampSteps.length + k + 1, pick: r.pick })),
+    ...(rampDone ? [decision("rampDone", (now - rampDone.atMs) / 1000, { would: false, n: rampDone.n, ramp: rampDone.end })] : []),
+  ];
+  const applied = suggestAnswered?.pick ? [decision("applied", (now - suggestAnswered.atMs) / 1000, { would: false, pick: suggestAnswered.pick })] : [];
+  const suggestPlace = alts.find((i) => i.placeId !== null)?.placeId ?? null;
+  const suggestion = ask.get("suggest") === "1" && !suggestAnswered && mode !== "off" && suggestPlace !== null
+    ? { id: `${suggestPlace}/20/powerSaving/shown`, placeId: suggestPlace, universeId: fakeGame(suggestPlace).universeId, pick: SUGGESTED, limit: "cpu" as const, savingPct: 34, more: 6 }
+    : null;
+  const suggested = suggestion ? [decision("suggested", 25, { would: false, pick: suggestion.pick })] : [];
+  const decisions = !main || mode === "off" || (alts.length === 0 && !ramped.length) ? [] : [...episode, ...forgot, ...checked, ...ramped, ...suggested, ...applied, ...(scene === "learning" ? [] : [decision("learned", 300)])]
+    .sort((a, b) => b.atMs - a.atMs)
+    .map((d, k, all) => ({ ...d, id: all.length - k }));
+  return {
+    mode, phase, cpuOnly, frameTiming: mainArg === "denied" ? "needsAccess" : frameTiming(),
+    main: !main ? null : {
+      instanceId: main.id, fps: frames ? 1000 / avg : null, low: frames ? 1000 / (avg * 1.4) : null, tailMs: frames ? avg * 1.3 : null, usualTailMs: frames && scene !== "learning" ? (slow ? 20 : 21) : null,
+      verdict: !frames || scene === "learning" ? null : protecting || slow ? "bad" : "smooth", cap: main.fpsInForce, capSource: main.fpsSource, frameWhy: why, history: phase === "mainHeld" ? [] : history,
+    },
+    alts: alts.map((i, k) => {
+      const exempt: Exempt | null = i.held ? "held" : find(i.accountId)?.fullQuality ? "fullQuality" : i.limits.cpuCap !== null || i.limits.affinity !== null ? "manual" : null;
+      const light = scene === "eco" || k % 3 === 2;
+      const level = exempt || !protecting || relearning ? 0 : light ? 1 : 2;
+      return { instanceId: i.id, level, top: light ? 1 : 3, cap: level >= 2 ? 8 : null, exempt, cost: light ? 2.5 : 6 + k };
+    }),
+    decisions: decisions.slice(0, 20),
+    load: {
+      cpuPct: 48 + 10 * Math.sin(now / 7000), ramPct: 62,
+      gpus: mode === "off" ? [] : GPUS.map((g, k) => ({ name: g.name, kind: g.kind, pct: k ? 64 + 8 * Math.sin(now / 5000) : 12 })),
+    },
+    room: { more: checkDone ? 3 : running.length ? 4 : 9, limit: checkDone ? "smooth" : "ram", confidence: checkDone ? "measured" : "estimated" },
+    run: checkProgress(now) ?? rampProgress(now),
+    suggestion,
+    picks: launchPicks,
+  };
 }
 const ghosts = new Set<string>();
 let thumbSeq = 0;
@@ -243,7 +442,7 @@ function endInstance(id: string, note: string) {
 }
 let lastProfile: string | null = null;
 let gameRules: import("../api").GameRule[] = [];
-const PERF_KEYS = ["fpsCap", "lowGraphics", "lighterRendering", "renderFlags", "minimizeOnLaunch", "muteOnLaunch", "microWidth", "microHeight", "tinyOnLaunch", "memRestartMb", "memThrottle", "trimEveryMin", "autoSpread", "fairCap", "adaptive"] as const;
+const PERF_KEYS = ["fpsCap", "lowGraphics", "lighterRendering", "renderFlags", "minimizeOnLaunch", "muteOnLaunch", "microWidth", "microHeight", "tinyOnLaunch", "memRestartMb", "memThrottle", "trimEveryMin", "autoSpread", "fairCap", "adaptive", "gpu"] as const;
 
 function perfProfile(previewFps: number) {
   const s: Record<string, unknown> = {};
@@ -272,13 +471,28 @@ function perfParse(text: string): Record<string, unknown> | string {
   return out;
 }
 
+const GPUS: GpuAdapter[] = [{ name: "AMD Radeon(TM) 680M", kind: "powerSaving" }, { name: "NVIDIA GeForce RTX 4060 Laptop GPU", kind: "highPerformance" }];
+
+function fpsInForce(accountId: number, placeId: number | null, fpsCap: number | null): Pick<Instance, "fpsInForce" | "fpsSource"> {
+  const a = find(accountId);
+  const group = groups.find((g) => a?.groupIds.includes(g.id) && g.defaults.fpsCap)?.defaults.fpsCap;
+  const universeId = placeId == null ? null : fakeGame(placeId).universeId;
+  const rule = gameRules.find((r) => r.universeId === universeId)?.profile.fpsCap;
+  const layers = [[fpsCap, "explicit"], [a?.fpsCap, "own"], [a?.profile?.fpsCap, "profile"], [rule, "rule"], [group, "group"]] as const;
+  const [fps, source] = layers.find(([f]) => f != null) ?? [settings.fpsCap, "global" as const];
+  const picked = fps ? undefined : tunerPick(accountId, universeId)?.fpsCap;
+  return fps ? { fpsInForce: fps, fpsSource: source } : picked ? { fpsInForce: picked, fpsSource: "tuner" } : { fpsInForce: null, fpsSource: "roblox" };
+}
+
 function track(accountId: number, pid: number, target: LaunchTarget, placeId: number | null, viaBootstrapper: boolean, rejoins = 0, fpsCap: number | null = null) {
   // Without the lock a new client replaces the running one, as Roblox does.
   if (!lockHeld) for (const old of instances) endInstance(old.id, "Replaced by another Roblox client");
+  const gpu = accounts.find((a) => a.id === accountId)?.profile?.gpu ?? settings.gpu;
   const i: Instance = {
     id: crypto.randomUUID(), accountId, pid, state: "starting", target, placeId, jobId: null,
     startedAt: Date.now(), endedAt: null, viaBootstrapper, note: null, rejoins, limits: { cpuCap: null, eco: false, trimEveryMin: null, affinity: null },
     antiAfk: true, afkAt: null, throttled: false, micro: false, fpsCap, relaunching: false, relaunchProblem: null, signInProblem: false, appliedLimits: { cpuCap: 25, eco: true, affinity: null, trimEveryMin: 15 }, held: false, advice: null, next: [],
+    gpu: gpu === "auto" ? null : gpu, gpuAdapter: GPUS[1].name, ...fpsInForce(accountId, placeId, fpsCap), tuned: null,
   };
   instances.push(i);
   if (!lockHeld) eventHolder = i.id;
@@ -1017,6 +1231,7 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     }
     case "launch": {
       if (installing) return fail("invalid", INSTALLING);
+      if (checkRun) return fail("invalid", MEASURING);
       if (args.fpsCap && args.fpsCap < 5) return fail("invalid", "The FPS cap must be 0 (off) or 5 to 360.");
       if (batch && !batch.done) return fail("invalid", "A batch is still running.");
       await sleep(1200);
@@ -1081,6 +1296,7 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
 
     case "bulk_launch":
       if (installing) return fail("invalid", INSTALLING);
+      if (checkRun) return fail("invalid", MEASURING);
       await sleep(300);
       return startBatch(args.request);
     case "bulk_cancel":
@@ -1245,7 +1461,15 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case "instances_list":
       if (preview.get("instances") === "slow") await sleep(2500);
       if (preview.get("instances") === "fail") return fail("internal", "Couldn't read the running clients.");
-      return structuredClone(instances);
+    {
+      const tuner = tunerStatus();
+      const running = !["off", "noMain", "mainNotRunning", "mainHeld"].includes(tuner.phase);
+      const tuned = (id: string) => {
+        const a = settings.tuner.mode === "auto" && running ? tuner.alts.find((x) => x.instanceId === id) : undefined;
+        return a && (a.level > 0 || a.exempt) ? { level: a.level, cap: a.cap, exempt: a.exempt } : null;
+      };
+      return structuredClone(instances).map((i) => (settings.tuner.mode === "auto" && accounts.find((a) => a.id === i.accountId)?.main ? { ...i, appliedLimits: { cpuCap: null, eco: false, trimEveryMin: null, affinity: null, boost: true } } : { ...i, tuned: tuned(i.id) }));
+    }
     case "instance_close":
       await sleep(600);
       endInstance(args.id, "Closed");
@@ -1408,6 +1632,39 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case "bandwidth_status":
       if (preview.get("bandwidth") === "error") return fail("internal", "Windows didn't say which QoS policies are set.");
       return { kbps: settings.bandwidthKbps, active: settings.bandwidthKbps > 0 && bandwidthActive };
+    case "frame_timing_status":
+      return frameTiming();
+    case "tuner_status":
+      return tunerStatus();
+    case "tuner_log":
+      return tunerStatus().decisions.filter((d) => args.beforeId == null || d.id < (args.beforeId as number)).slice(0, args.limit as number);
+    case "tuner_forget":
+      tunerForgotAt = Date.now();
+      checkDone = null;
+      void emit("tuner://changed");
+      void emit("tuner://costs");
+      return null;
+    case "tuner_check":
+      return quickCheck();
+    case "tuner_ramp_start":
+      return findLimit(args.plan as RampPlan);
+    case "tuner_stop":
+      if (checkRun) checkRun.stopped = true;
+      if (rampRun) rampRun.stopped = true;
+      return null;
+    case "tuner_suggestion":
+      return answerSuggestion(args.id as string, args.choice as SuggestionChoice);
+    case "tuner_pick_remove": {
+      const before = launchPicks.length;
+      launchPicks = launchPicks.filter((p) => p.universeId !== args.universeId);
+      if (launchPicks.length === before) return fail("invalid", "This game has no Tuner pick.");
+      void emit("tuner://changed");
+      return null;
+    }
+    case "frame_timing_allow":
+      await sleep(1200);
+      frameAccess = "allowed";
+      return frameTiming();
     case "bandwidth_apply":
       await sleep(1500);
       if (args.kbps !== 0 && (args.kbps < 64 || args.kbps > 10_000_000)) return fail("invalid", "The bandwidth limit must be 0 (none) or 64 to 10000000 kbit/s.");
@@ -1631,6 +1888,8 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
     case "browser_data_reset":
       await sleep(300);
       return true;
+    case "mcp_exe":
+      return "C:\Users\you\AppData\Local\RoALT\RoALT.exe";
     case "logs_clean":
       await sleep(400);
       return { files: 7, bytes: 183_500_800 };
@@ -1721,6 +1980,7 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       gameRules = gameRules.filter((r) => r.universeId !== args.universeId);
       return null;
     case "performance_benchmark": {
+      if (checkRun) return fail("invalid", MEASURING);
       await sleep(2000);
       if (args.target === 13) return fail("internal", "Windows stopped answering about the clients' memory. Try again.");
       const n = args.target ?? 5;
@@ -1752,6 +2012,8 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
         { id: "idleKick", key: "idleKick:4410028153", params: { n: 3, minutes: 10.5 }, placeId: 4410028153, groupId: null, antiAfk: { enabled: true, intervalMin: 9 }, profile: null, accountIds: [] },
         { id: "groupMemory", key: "groupMem:2", params: { n: 4 }, placeId: null, groupId: 2, antiAfk: null, profile: { lowGraphics: true, lighterRendering: true, renderFlags: { ...settings.renderFlags, texture: "lowest" } }, accountIds: accounts.filter((a) => a.groupIds.includes(2)).map((a) => a.id) },
       ].filter((i) => !dismissedInsights.has(i.key));
+    case "gpu_adapters":
+      return GPUS;
     case "insight_dismiss":
       dismissedInsights.add(args.key);
       return null;
@@ -1763,7 +2025,11 @@ async function handle(cmd: string, args: Args): Promise<unknown> {
       return osChecks();
     case "performance_specs":
       await sleep(300);
-      return { cpu: "AMD Ryzen 5 5600 6-Core Processor", threads: 12, ramMb: 16_384, gpu: "NVIDIA GeForce RTX 3060", vramMb: 12_288, integrated: false, rooms: { maxAlts: 18, balanced: 12, defaults: 7 }, measured: [...measuredRooms] };
+      return { cpu: "AMD Ryzen 5 5600 6-Core Processor", threads: 12, ramMb: 16_384, gpu: "NVIDIA GeForce RTX 3060", vramMb: 12_288, integrated: false, rooms: { maxAlts: 18, balanced: 12, defaults: 7 }, source: {
+        maxAlts: measuredRooms.has("maxAlts") ? "bench" : "guess",
+        balanced: checkDone?.check.verdict === "costs" ? "tuner" : measuredRooms.has("balanced") ? "bench" : "guess",
+        defaults: measuredRooms.has("defaults") ? "bench" : "guess",
+      } };
 
     case "plugin:dialog|save":
       return `C:\\Users\\you\\Documents\\${args.options?.defaultPath ?? "backup.roalt"}`;
@@ -1877,16 +2143,45 @@ if (preview.has("rolimons")) settings.rolimonsValues = true;
 if (preview.get("mods") === "none") mods = [];
 if (preview.has("closeask")) setTimeout(() => void emit("app://close-ask"), 1500);
 if (preview.get("news") === "off") settings.news = false;
+const tunerArg = preview.get("tuner");
+if (tunerArg === "off" || tunerArg === "watch") settings.tuner = { ...settings.tuner, mode: tunerArg };
+if (tunerArg === "nomain") accounts = accounts.map((a) => ({ ...a, main: false }));
+if (preview.get("run") === "check") setTimeout(() => void quickCheck(), 1500);
+if (preview.get("run") === "ramp") {
+  const free = accounts.filter((a) => !a.main && !instances.some((i) => i.accountId === a.id && i.state !== "exited"));
+  setTimeout(() => void findLimit({ accountIds: free.slice(0, 3).map((a) => a.id), target: "server", alternate: true, closeLast: true }), 1500);
+}
 if (preview.get("mods") === "bootstrapper") modsLast = { applied: false, note: "Roblox runs through a bootstrapper, which has its own mods." };
 let pendingLink: LaunchTarget | null = null;
 const linkArg = preview.get("link");
 const linked = linkArg ? parseTarget(linkArg) : null;
 if (linked?.kind === "target" && (linked.target.kind === "place" || linked.target.kind === "server")) pendingLink = linked.target;
 if (preview.get("bandwidth") === "lapsed") settings.bandwidthKbps = 2500;
+if (preview.get("frames") === "denied") frameAccess = "none";
 const extra = Math.min(5000, Number(preview.get("accounts")) || 0);
 for (let n = 0; n < extra; n++) {
   const id = accounts.length + 1;
   accounts.push({ ...accounts[1], id, userId: 7_000_000_000 + n, username: `bulk_alt_${n + 1}`, displayName: `Bulk ${n + 1}`, alias: "", sortOrder: id, main: false, favourite: false, fpsCap: null, groupIds: n % 3 ? [3] : [] });
+}
+const clientsArg = Math.min(60, Number(preview.get("clients")) || 0);
+const mainScene = preview.get("main");
+if (clientsArg || mainScene) {
+  strangerRunning = false;
+  lockHeld = true;
+  const want = clientsArg || 4;
+  for (let n = accounts.length; n < want + 1; n++) {
+    accounts.push({ ...accounts[1], id: n + 1, userId: 7_100_000_000 + n, username: `stage_alt_${n + 1}`, displayName: `Alt ${n + 1}`, alias: "", sortOrder: n + 1, main: false, favourite: false, fpsCap: null, groupIds: [] });
+  }
+  const ids = accounts.filter((a) => !(mainScene === "away" && a.main)).slice(0, want).map((a) => a.id);
+  const tracked = ids.map((id, n) => track(id, 9000 + n, { kind: "place", placeId: 1818, launchData: null }, 1818, false));
+  const main = tracked.find((i) => find(i.accountId)?.main);
+  setTimeout(() => {
+    if (!main) return;
+    if (mainScene === "held") main.held = true;
+    if (mainScene === "loading") main.state = "joining";
+    if (mainScene === "minimized") previewForced.set(main.id, "minimized");
+    instancesChanged();
+  }, 4500);
 }
 if (preview.get("scenario") === "busy") {
   strangerRunning = false;

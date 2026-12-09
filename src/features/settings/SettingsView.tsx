@@ -25,11 +25,13 @@ import { AccentRow, BackgroundRow, LookRow, LookShareRow, MotionRow, SoundRow, T
 import { AutoBackupRow, BackupRow, BrowserDataRow, CleanLogsRow, ConfigRow, DataFolderRow } from "./rows/data";
 import { BreakerRow, ClientCard, CloseAtRow, LauncherRow, MultiRow, ShutdownRow } from "./rows/launching";
 import { EncryptionRow, MasterPasswordRow, PublicNetworkRow, RecoveryCodeRow, VaultActivityRow } from "./rows/security";
+import { McpRow } from "./rows/remote";
 import { ShortcutsTable } from "./rows/shortcuts";
 
 const RENDERERS: RowRenderers = {
   ...PERFORMANCE_RENDERERS,
   multi: MultiRow,
+  mcp: McpRow,
   breaker: BreakerRow,
   shutdown: ShutdownRow,
   closeAt: CloseAtRow,

@@ -17,7 +17,7 @@ import { useWindowTools } from "./windowTools";
 const MORE = "home-more";
 const PC = "home-pc";
 
-function Mini({ label, value }: { label: string; value: number | null }) {
+export function Mini({ label, value }: { label: string; value: number | null }) {
   return (
     <span className="home-mini">
       <span className="home-mini-label">{label}</span>

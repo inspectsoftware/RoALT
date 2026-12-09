@@ -5,6 +5,7 @@ import type { View } from "../../app/navigation";
 import type { AntiAfk, DiscordEvents, DiscordRpc, Settings, VaultStatus } from "../../api";
 import type { MemThrottle } from "../../bindings/MemThrottle";
 import type { RenderFlags } from "../../bindings/RenderFlags";
+import type { TunerSettings } from "../../bindings/TunerSettings";
 import type { RiskKey } from "./risk";
 import { AREAS, ROW_IDS, type SettingsArea } from "./areas";
 import { GOALS, UNPLACED } from "./goals";
@@ -17,12 +18,13 @@ export type Place =
   | { view: "discord"; group?: Key }
   | { view: Extract<View, "accounts" | "launch" | "dashboard" | "mods">; link: true };
 
-export type Ctx = { s: Settings; vault: VaultStatus; background: boolean };
+export type Ctx = { s: Settings; vault: VaultStatus; background: boolean; gpus: boolean };
 export type Dyn = Key | ((c: Ctx) => Key);
 export type Label = Key | { key: Key; params: Record<string, string | number> } | { text: string };
 
 export type Field =
-  | Exclude<keyof Settings, "antiAfk" | "discord" | "discordRpc" | "adaptive" | "memThrottle" | "renderFlags" | "remote">
+  | Exclude<keyof Settings, "antiAfk" | "discord" | "discordRpc" | "adaptive" | "memThrottle" | "renderFlags" | "remote" | "tuner">
+  | `tuner.${keyof TunerSettings}`
   | `antiAfk.${keyof AntiAfk}`
   | `discord.${keyof DiscordEvents}`
   | `discordRpc.${keyof DiscordRpc}`
@@ -201,6 +203,10 @@ const SETTINGS_ENTRIES: readonly Entry[] = [
   { id: "streamer", place: security, label: "settings.streamer", hint: "settings.streamerHint", more: "settings.streamerMore", field: "streamerMode", control: SWITCH, aliases: ["stream", "obs", "twitch", "youtube", "hide names", "privacy", "incognito"] },
   { id: "vaultActivity", place: security, label: "settings.vaultActivity", hint: "settings.vaultActivityHint", more: "settings.vaultActivityMore", control: ACTION, aliases: ["audit", "log", "history", "reveal", "failed", "unlock"] },
 
+  {
+    id: "mcp", place: { view: "settings", area: "remote" }, label: "settings.mcp", hint: "settings.mcpShort", more: "settings.mcpHint", field: "mcpAccess",
+    control: CUSTOM, risk: "remoteInput", aliases: ["mcp", "ai", "agent", "claude", "cursor", "llm", "bot"],
+  },
   { id: "remoteDashboard", place: { view: "settings", area: "remote" }, label: "settings.section.remote", control: ACTION, aliases: ["remote", "phone", "mobile", "web", "dashboard", "roalt.dev", "qr", "pair"] },
 
   { id: "dataFolder", place: data, label: "settings.dataFolder", control: ACTION, aliases: ["folder", "path", "appdata", "logs", "move"] },

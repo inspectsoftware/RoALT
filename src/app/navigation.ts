@@ -20,8 +20,8 @@ export const VIEW_NAME: Record<View, Key> = {
   settings: "app.nav.settings",
 };
 
-export const MAIN_SECTIONS = ["home", "play", "browse", "accounts"] as const;
-export const TOOL_SECTIONS = ["servers", "monitor", "discord", "mods", "crashes", "debug"] as const;
+export const MAIN_SECTIONS = ["home", "play", "debug", "browse", "accounts"] as const;
+export const TOOL_SECTIONS = ["servers", "monitor", "discord", "mods", "crashes"] as const;
 export type Section = (typeof MAIN_SECTIONS)[number] | (typeof TOOL_SECTIONS)[number];
 
 export const SECTION_VIEW: Record<Section, View> = {

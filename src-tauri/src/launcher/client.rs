@@ -4,8 +4,8 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -283,6 +283,17 @@ pub(crate) fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
 
 pub(crate) fn set_dword(key: &str, value: &str, data: u32) -> windows::core::Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value), REG_DWORD.0, Some((&raw const data).cast()), 4) }.ok()
+}
+
+pub(crate) fn set_string(key: &str, value: &str, data: &str) -> windows::core::Result<()> {
+    let data: Vec<u16> = data.encode_utf16().chain([0]).collect();
+    // SAFETY: `key`, `value` and `data` are live NUL-terminated wide strings; `data` is `data.len() * 2` bytes.
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32) }.ok()
+}
+
+pub(crate) fn delete_value(key: &str, value: &str) -> windows::core::Result<()> {
+    // SAFETY: `key` and `value` are live NUL-terminated wide strings.
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value)) }.ok()
 }
 
 pub(crate) fn reg_key_exists(root: HKEY, key: &str) -> bool {

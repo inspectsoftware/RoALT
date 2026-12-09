@@ -29,11 +29,12 @@ const snapshot: RemoteSnapshot = {
       next: [{ kind: "antiAfk", at: 60_000 }],
     },
   ],
-  metrics: [{ instanceId: "i1", pid: 9, cpuPct: null, memoryMb: 1, privateMb: 1, readBps: null, writeBps: null, gpuPct: null, gpuMemMb: null }],
+  metrics: [{ instanceId: "i1", pid: 9, cpuPct: null, memoryMb: 1, privateMb: 1, readBps: null, writeBps: null, gpuPct: null, gpuMemMb: null, fps: null, fpsLow: null, frameWhy: null }],
   systemUsage: { cpuPct: 3, memUsedMb: 1, memTotalMb: 2 },
   bulkProgress: { batchId: "b", done: false, items: [{ accountId: 1, userId: 7, stage: { kind: "failed", message: "x" }, instanceId: null }] },
   shutdownAt: null,
   crashes: [{ id: 1, accountId: 1, kind: "crash", at: 0, reason: null }],
+  tuner: { phase: "protecting", heldBack: 3, mainFps: 58.4, mainLow: 41.2 },
 };
 
 describe("parseEvent", () => {
@@ -44,6 +45,9 @@ describe("parseEvent", () => {
     expect(parseEvent({ t: "accountsPage", batch: 1, offset: 1, accounts: snapshot.accounts })).not.toBeNull();
     expect(parseEvent({ t: "page", batch: 1, offset: 1, page: { list: "instances", items: snapshot.instances } })).not.toBeNull();
     expect(parseEvent({ t: "page", batch: 1, offset: 1, page: { list: "bulkItems", items: snapshot.bulkProgress!.items } })).not.toBeNull();
+    const { tuner: __, ...noTuner } = snapshot;
+    expect(parseEvent({ t: "snapshot", batch: 1, data: noTuner })).not.toBeNull();
+    expect(parseEvent({ t: "metricsUpdated", batch: 1, metrics: [], systemUsage: null, windowsLocked: false, vaultLocked: false, shutdownAt: null, tuner: snapshot.tuner })).not.toBeNull();
     expect(parseEvent({ t: "rpcResult", reqId: 4, ok: true, data: { pong: true } })).not.toBeNull();
     expect(parseEvent({ t: "rpcResult", reqId: 4, ok: false, code: "rate_limited", error: "slow down" })).not.toBeNull();
   });
@@ -62,6 +66,7 @@ describe("parseEvent", () => {
       { t: "snapshot", batch: 1, data: { ...snapshot, bulkProgress: { ...snapshot.bulkProgress, items: [{ accountId: 1, userId: 1, stage: { kind: "failed" } }] } } },
       { t: "instancesUpdated", batch: 1, instances: "x" },
       { t: "metricsUpdated", batch: 1, metrics: [], systemUsage: null, windowsLocked: "no", vaultLocked: false, shutdownAt: null },
+      { t: "metricsUpdated", batch: 1, metrics: [], systemUsage: null, windowsLocked: false, vaultLocked: false, shutdownAt: null, tuner: { phase: "steady", heldBack: "2" } },
       { t: "rpcResult", reqId: "4", ok: true },
       { t: "accountsPage", batch: 1, offset: Number.NaN, accounts: [] },
       { t: "page", batch: 1, offset: 1, page: { list: "accounts", items: snapshot.accounts } },

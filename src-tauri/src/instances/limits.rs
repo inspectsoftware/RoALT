@@ -1,7 +1,8 @@
 // Roblox has no per-client frame cap that can be set without touching the client: a CPU cap is what lowers its load.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::mem::offset_of;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -13,9 +14,12 @@ use windows::Win32::System::JobObjects::{
     JobObjectCpuRateControlInformation, SetInformationJobObject,
 };
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows::Win32::System::SystemInformation::{CpuSetInformation, GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
+use windows::Win32::System::SystemInformation::{
+    CACHE_RELATIONSHIP, CacheUnified, CpuSetInformation, GROUP_AFFINITY, GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache,
+    SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+};
 use windows::Win32::System::Threading::{
-    BELOW_NORMAL_PRIORITY_CLASS, GetProcessAffinityMask, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW, SetProcessAffinityMask, NORMAL_PRIORITY_CLASS,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetProcessAffinityMask, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW, SetProcessAffinityMask, NORMAL_PRIORITY_CLASS,
     PROCESS_ACCESS_RIGHTS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
@@ -24,7 +28,8 @@ use windows::core::{BOOL, Owned, PCWSTR};
 
 use super::process::{open, started};
 use crate::error::{AppError, Result};
-use crate::model::{Limits, Settings};
+use super::tuner::Levels;
+use crate::model::{Limits, Settings, TunerMode};
 
 #[link(name = "gdi32")]
 unsafe extern "system" {
@@ -34,6 +39,15 @@ unsafe extern "system" {
 }
 const GPU_BELOW_NORMAL: i32 = 1;
 const GPU_NORMAL: i32 = 2;
+const GPU_ABOVE_NORMAL: i32 = 3;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSetInformationProcess(process: HANDLE, class: u32, info: *const std::ffi::c_void, len: u32) -> i32;
+}
+const PROCESS_IO_PRIORITY: u32 = 33;
+const IO_LOW: u32 = 1;
+const IO_NORMAL: u32 = 2;
 
 const FIRST_TRIM: Duration = Duration::from_secs(120);
 const REBOUND: Duration = Duration::from_secs(60);
@@ -61,8 +75,21 @@ fn memory_line(r: &super::metrics::Reading) -> String {
 }
 
 pub(crate) struct Job(Owned<HANDLE>);
-// SAFETY: a job handle may be used from any thread; it is only used under the Limiter's lock.
+// SAFETY: a job handle may be used from any thread; the Limiter's copy is only used under its lock, the Tuner lease's under the lease's.
 unsafe impl Send for Job {}
+
+impl Job {
+    fn duplicate(&self) -> Option<Job> {
+        use windows::Win32::Foundation::{DUPLICATE_HANDLE_OPTIONS, DuplicateHandle};
+        use windows::Win32::System::{SystemServices::JOB_OBJECT_SET_ATTRIBUTES, Threading::GetCurrentProcess};
+        let mut copy = HANDLE::default();
+        // SAFETY: duplicates RoALT's own live job handle into RoALT; Owned closes the copy on drop.
+        unsafe { DuplicateHandle(GetCurrentProcess(), *self.0, GetCurrentProcess(), &mut copy, JOB_OBJECT_SET_ATTRIBUTES, false, DUPLICATE_HANDLE_OPTIONS(0)) }
+            .inspect_err(|e| log::debug!("job handle not copied: {e}"))
+            .ok()?;
+        Some(Job(unsafe { Owned::new(copy) }))
+    }
+}
 
 struct Applied {
     pid: u32,
@@ -221,7 +248,7 @@ impl Limiter {
         if limits.cpu_cap.is_none() {
             a.cap_failed = false;
         }
-        if (limits.cpu_cap, limits.eco, limits.affinity) != (a.limits.cpu_cap, a.limits.eco, a.limits.affinity) {
+        if (limits.cpu_cap, limits.eco, limits.boost, limits.affinity) != (a.limits.cpu_cap, a.limits.eco, a.limits.boost, a.limits.affinity) {
             a.changed = Some(Instant::now());
         }
         if limits.cpu_cap != a.limits.cpu_cap {
@@ -232,10 +259,11 @@ impl Limiter {
             }
             r = r.and(done);
         }
-        if limits.eco != a.limits.eco {
-            let done = set_eco(pid, t0, limits.eco);
+        let tier = Tier::of(&limits);
+        if tier != Tier::of(&a.limits) {
+            let done = set_tier(pid, t0, tier);
             if done.is_ok() {
-                a.limits.eco = limits.eco;
+                (a.limits.eco, a.limits.boost) = (limits.eco, limits.boost);
             }
             r = r.and(done);
         }
@@ -321,8 +349,8 @@ impl Limiter {
             if let Some(job) = a.job.as_ref().filter(|_| a.limits.cpu_cap.is_some()) {
                 r = r.and(set_cap(job, None).inspect_err(|e| log::debug!("instance {id}: CPU cap not taken off: {e}")));
             }
-            if a.limits.eco {
-                r = r.and(set_eco(a.pid, a.t0, false).inspect_err(|e| log::debug!("instance {id}: efficiency mode not taken off: {e}")));
+            if Tier::of(&a.limits) != Tier::Normal {
+                r = r.and(set_tier(a.pid, a.t0, Tier::Normal).inspect_err(|e| log::debug!("instance {id}: efficiency mode or boost not taken off: {e}")));
             }
             if a.limits.affinity.is_some() {
                 r = r.and(set_affinity(a.pid, a.t0, None).inspect_err(|e| log::debug!("instance {id}: cores not given back: {e}")));
@@ -333,10 +361,26 @@ impl Limiter {
         }
     }
 
+    pub fn lease(&self, bases: &[(String, Option<u8>)]) {
+        let map = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        let list = bases.iter().filter_map(|(id, base)| map.get(id).filter(|a| a.job.is_some()).map(|a| (id.clone(), a.pid, a.t0, *base))).collect();
+        super::tuner::lease_set(list, |id| map.get(id)?.job.as_ref()?.duplicate());
+    }
+
+    fn resync(&self, touched: &[(String, Option<u8>)]) {
+        let mut map = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, base) in touched {
+            if let Some(a) = map.get_mut(id) {
+                a.limits.cpu_cap = *base;
+            }
+        }
+    }
+
     pub fn sync(&self, clients: &[(String, u32, u64, Limits)]) {
         if RELEASED.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
+        self.resync(&super::tuner::take_touched());
         let now = Instant::now();
         {
             let mut map = self.applied.lock().unwrap_or_else(|e| e.into_inner());
@@ -380,7 +424,7 @@ impl Limiter {
 // A cap can't be reset: Windows can't reach a process's job without the handle that went with the old
 // RoALT, and being in a job doesn't prove a cap (one taken off leaves its job behind).
 pub fn reset_followed(pid: u32, t0: u64) -> bool {
-    if let Err(e) = set_eco(pid, t0, false).and_then(|()| set_affinity(pid, t0, None)) {
+    if let Err(e) = set_tier(pid, t0, Tier::Normal).and_then(|()| set_affinity(pid, t0, None)) {
         log::warn!("could not reset the limits of client {pid}: {e}");
     }
     let Ok(h) = client(pid, t0, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
@@ -397,9 +441,10 @@ fn summary(a: Option<&Applied>, old_job: bool, free: bool, now: Instant) -> Stri
     let ago = |t: Option<Instant>| t.map_or_else(|| "never".to_owned(), |t| format!("{} s before", now.saturating_duration_since(t).as_secs()));
     let l = a.map(|a| a.limits).unwrap_or_default();
     format!(
-        "CPU cap {}, efficiency mode {}, cores {}, trim every {}; limits last set {}, last trimmed {}; in a job from before a RoALT restart: {old_job}; in front or played: {free}",
+        "CPU cap {}, efficiency mode {}, boost {}, cores {}, trim every {}; limits last set {}, last trimmed {}; in a job from before a RoALT restart: {old_job}; in front or played: {free}",
         l.cpu_cap.map_or_else(|| "none".to_owned(), |c| format!("{c} %")),
         if l.eco { "on" } else { "off" },
+        if l.boost { "on" } else { "off" },
         l.affinity.map_or_else(|| "all".to_owned(), |m| format!("{m:#x}")),
         l.trim_every_min.filter(|&m| m > 0).map_or_else(|| "off".to_owned(), |m| format!("{m} min")),
         ago(a.and_then(|a| a.changed)),
@@ -414,7 +459,12 @@ pub fn played(s: &crate::App) -> Vec<i64> {
     })
 }
 
-pub fn plan_now(s: &crate::App, v: &Settings, clients: &[(String, u32, u64, Limits)], throttled: &[String]) -> Vec<(String, u32, u64, Limits)> {
+pub type Plan = Vec<(String, u32, u64, Limits)>;
+pub type Bases = Vec<(String, Option<u8>)>;
+
+/// The limits every client should have now, and, for each alt the Tuner caps, the cap it would have without the Tuner.
+/// It only reads the Tuner's last published levels, so any caller may use it.
+pub fn plan_now(s: &crate::App, v: &Settings, clients: &[(String, u32, u64, Limits)], throttled: &[String]) -> (Plan, Bases) {
     let full_quality = played(s);
     let free = s.tracker.free(&full_quality, crate::commands::now_ms());
     let front = super::process::foreground_pid();
@@ -435,41 +485,123 @@ pub fn plan_now(s: &crate::App, v: &Settings, clients: &[(String, u32, u64, Limi
             (rule.is_some() || p.is_some()).then(|| (c.0.clone(), crate::performance::layered(v, rule, p).into_owned()))
         })
         .collect();
-    let shield = v.load_shield && s.tracker.first_loading(crate::commands::now_ms());
-    plan(clients, v, front, crate::commands::cores(), throttled, &free, &s.limiter.uncapped(), &own, shield)
+    let now = crate::commands::now_ms();
+    let shield = v.load_shield && s.tracker.first_loading(now);
+    let first = main_first(s, v, clients, &full_quality, now);
+    let (cpu, uncapped) = (Cpu::here(), s.limiter.uncapped());
+    let tuned = plan(clients, v, front, cpu, throttled, &free, &uncapped, &own, shield, &first);
+    if first.levels.is_empty() {
+        return (tuned, Vec::new());
+    }
+    let base = plan(clients, v, front, cpu, throttled, &free, &uncapped, &own, shield, &MainFirst { levels: Arc::default(), ..first });
+    let bases = tuned.iter().zip(&base).filter(|(t, b)| t.3.cpu_cap != b.3.cpu_cap).map(|(t, b)| (t.0.clone(), b.3.cpu_cap)).collect();
+    (tuned, bases)
+}
+
+#[derive(Default)]
+struct MainFirst {
+    mains: Vec<String>,
+    loading: Vec<String>,
+    levels: Arc<Levels>,
+}
+
+fn main_first(s: &crate::App, v: &Settings, clients: &[(String, u32, u64, Limits)], full_quality: &[i64], now: i64) -> MainFirst {
+    if v.tuner.mode != TunerMode::Auto {
+        return MainFirst { levels: s.tuner.levels(), ..MainFirst::default() };
+    }
+    let main = s.db.main_account().unwrap_or_else(|e| {
+        log::debug!("could not read the main account: {e}");
+        None
+    });
+    let account = |id: &str| s.tracker.get(id).filter(|i| !i.held).map(|i| i.account_id);
+    let mains: Vec<String> = clients.iter().filter(|c| main.is_some() && account(&c.0) == main).map(|c| c.0.clone()).collect();
+    if mains.is_empty() {
+        return MainFirst::default();
+    }
+    let loading = s.tracker.loading(now).into_iter().filter(|id| account(id).is_some_and(|a| !full_quality.contains(&a))).collect();
+    MainFirst { mains, loading, levels: s.tuner.levels() }
+}
+
+#[derive(Clone, Copy)]
+struct Cpu<'a> {
+    cores: u32,
+    lps: Option<&'a [Lp]>,
+}
+
+impl Cpu<'_> {
+    fn here() -> Cpu<'static> {
+        let cores = crate::commands::cores();
+        Cpu { cores, lps: topology().as_deref().filter(|t| t.len() == cores as usize) }
+    }
+
+    fn share(&self, i: u32, n: u32, keep_best: bool) -> Option<u64> {
+        let Some(t) = self.lps else { return spread(i, n, self.cores) };
+        let rest = keep_best.then(|| reserve(t)).flatten().map(|r| without(t, r));
+        rest.and_then(|rest| share_on(i, n, &rest)).or_else(|| share_on(i, n, t))
+    }
+
+    fn off_best(&self) -> Option<u64> {
+        let t = self.lps?;
+        let r = reserve(t)?;
+        Some(t.iter().fold(0, |m, l| m | 1 << l.index) & !r)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn plan(
+fn plan(
     clients: &[(String, u32, u64, Limits)],
     v: &Settings,
     foreground: Option<u32>,
-    cores: u32,
+    cpu: Cpu<'_>,
     throttled: &[String],
     free: &[String],
     uncapped: &[String],
     own: &HashMap<String, Settings>,
     shield: bool,
+    main: &MainFirst,
 ) -> Vec<(String, u32, u64, Limits)> {
     let n = clients.len() as u32;
+    let cores = cpu.cores;
     let fair = v.fair_cap.then(|| fair_cap(n, cores));
+    let first = !main.mains.is_empty();
+    let alts: Vec<&String> = clients.iter().map(|c| &c.0).filter(|id| !main.mains.contains(id)).collect();
     clients
         .iter()
         .enumerate()
         .map(|(i, (id, pid, t0, manual))| {
-            let i = i as u32;
+            if main.mains.contains(id) {
+                return (id.clone(), *pid, *t0, Limits { affinity: manual.affinity, boost: true, ..Limits::default() });
+            }
+            let manual = Limits { boost: false, ..*manual };
+            let (i, spread_n) = match first {
+                true => (alts.iter().position(|a| *a == id).unwrap_or(0) as u32, alts.len() as u32),
+                false => (i as u32, n),
+            };
             let share = match v.auto_spread && n > 1 {
-                true if uncapped.contains(id) => Some(pin(i, n, cores)),
-                true => share(i, n, cores),
+                true if uncapped.contains(id) => {
+                    let m = pin(i, spread_n, cores);
+                    Some(cpu.off_best().filter(|_| first).map(|o| m & o).filter(|&x| x != 0).unwrap_or(m))
+                }
+                true => cpu.share(i, spread_n, first),
+                false if first => cpu.off_best(),
                 false => None,
             };
             let is_free = foreground == Some(*pid) || free.contains(id);
-            let mut l = effective(*manual, is_free, own.get(id).unwrap_or(v), share, fair);
+            let mut l = effective(manual, is_free, own.get(id).unwrap_or(v), share, fair);
+            if main.loading.contains(id) && foreground != Some(*pid) {
+                l = Limits { eco: true, affinity: manual.affinity.or(share), ..manual };
+            }
             if v.mem_throttle.mb > 0 && throttled.contains(id) {
                 l.cpu_cap = Some(throttle_cap(l.cpu_cap, v.mem_throttle.cpu_cap));
             }
             if shield && !is_free && manual.cpu_cap.is_none() {
                 l.cpu_cap = Some(throttle_cap(l.cpu_cap, shield_cap(n, cores)));
+            }
+            if let Some(t) = main.levels.get(id).filter(|t| t.level > 0 && !is_free && manual.cpu_cap.is_none() && manual.affinity.is_none()) {
+                l.eco = true;
+                if let Some(cap) = t.cap.filter(|_| !uncapped.contains(id)) {
+                    l.cpu_cap = Some(throttle_cap(l.cpu_cap, cap));
+                }
             }
             (id.clone(), *pid, *t0, l)
         })
@@ -486,6 +618,7 @@ pub fn effective(manual: Limits, free: bool, v: &Settings, share: Option<u64>, f
         eco: manual.eco || bg.eco,
         affinity: manual.affinity.or(bg.affinity),
         trim_every_min: manual.trim_every_min.or(bg.trim_every_min),
+        boost: false,
     };
     if l.trim_every_min.is_none() && v.trim_every_min > 0 {
         l.trim_every_min = Some(v.trim_every_min);
@@ -535,10 +668,13 @@ fn pin(i: u32, n: u32, cores: u32) -> u64 {
     (0..cores).filter(|c| c % n == i % n).fold(0, |m, c| m | 1 << c)
 }
 
+#[derive(Clone, Copy)]
 struct Lp {
     index: u32,
     core: u8,
     class: u8,
+    llc: u8,
+    l3: u32,
 }
 
 fn topology() -> &'static Option<Vec<Lp>> {
@@ -550,6 +686,7 @@ fn topology() -> &'static Option<Vec<Lp>> {
         if !unsafe { GetSystemCpuSetInformation(Some(buf.as_mut_ptr().cast()), len, &mut len, None, None) }.as_bool() {
             return None;
         }
+        let caches = l3_caches();
         let mut lps = Vec::new();
         let mut off = 0;
         while off + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= (len as usize).min(buf.len()) {
@@ -560,20 +697,72 @@ fn topology() -> &'static Option<Vec<Lp>> {
             off += e.Size as usize;
             let c = unsafe { e.Anonymous.CpuSet };
             if e.Type == CpuSetInformation && c.Group == 0 && c.LogicalProcessorIndex < 64 {
-                lps.push(Lp { index: c.LogicalProcessorIndex.into(), core: c.CoreIndex, class: c.EfficiencyClass });
+                let index = u32::from(c.LogicalProcessorIndex);
+                let l3 = caches.iter().find(|(mask, _)| mask >> index & 1 == 1).map_or(0, |&(_, size)| size);
+                lps.push(Lp { index, core: c.CoreIndex, class: c.EfficiencyClass, llc: c.LastLevelCacheIndex, l3 });
             }
         }
-        lps.iter().any(|l| l.class != lps[0].class).then_some(lps)
+        if lps.is_empty() {
+            return None;
+        }
+        let domains = domains(&lps);
+        log::info!(
+            "CPU layout: {} threads, {} last-level caches{}, best cores {:#x}",
+            lps.len(),
+            domains.len(),
+            if hybrid(&lps) { ", hybrid" } else if cache_domain(&domains).is_some() { ", one with extra cache" } else { "" },
+            best_cores(&lps).iter().fold(0, |m, c| m | c),
+        );
+        Some(lps)
     })
 }
 
+fn l3_caches() -> Vec<(u64, u32)> {
+    let mut len = 0u32;
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationCache, None, &mut len) };
+    let mut buf = vec![0u8; len as usize];
+    if unsafe { GetLogicalProcessorInformationEx(RelationCache, Some(buf.as_mut_ptr().cast()), &mut len) }.is_err() {
+        return Vec::new();
+    }
+    let end = (len as usize).min(buf.len());
+    let body = offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous);
+    let masks = body + offset_of!(CACHE_RELATIONSHIP, Anonymous);
+    let mut caches = Vec::new();
+    let mut off = 0;
+    while off + body + size_of::<CACHE_RELATIONSHIP>() <= end {
+        let size = unsafe { buf.as_ptr().add(off + offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Size)).cast::<u32>().read_unaligned() } as usize;
+        if size == 0 || off + size > end {
+            break;
+        }
+        let c = unsafe { buf.as_ptr().add(off + body).cast::<CACHE_RELATIONSHIP>().read_unaligned() };
+        if c.Level == 3 && c.Type == CacheUnified {
+            for g in 0..usize::from(c.GroupCount.max(1)) {
+                let at = off + masks + g * size_of::<GROUP_AFFINITY>();
+                if at + size_of::<GROUP_AFFINITY>() > off + size {
+                    break;
+                }
+                let m = unsafe { buf.as_ptr().add(at).cast::<GROUP_AFFINITY>().read_unaligned() };
+                if m.Group == 0 {
+                    caches.push((m.Mask as u64, c.CacheSize));
+                }
+            }
+        }
+        off += size;
+    }
+    caches
+}
+
 pub fn efficiency_classes() -> Vec<u8> {
-    let Some(t) = topology() else { return Vec::new() };
+    let Some(t) = topology().as_ref().filter(|t| hybrid(t)) else { return Vec::new() };
     let mut classes = vec![0; t.iter().map(|l| l.index as usize + 1).max().unwrap_or(0)];
     for l in t {
         classes[l.index as usize] = l.class;
     }
     classes
+}
+
+fn hybrid(lps: &[Lp]) -> bool {
+    lps.iter().any(|l| l.class != lps[0].class)
 }
 
 fn hybrid_order(lps: &[Lp]) -> (Vec<u32>, usize) {
@@ -597,14 +786,119 @@ fn spread_on(i: u32, n: u32, order: &[u32], e_count: usize) -> Option<u64> {
     })
 }
 
-fn share(i: u32, n: u32, cores: u32) -> Option<u64> {
-    match topology().as_deref().filter(|t| t.len() == cores as usize) {
-        Some(t) => {
-            let (order, e_count) = hybrid_order(t);
-            spread_on(i, n, &order, e_count)
+fn core_masks<'a>(lps: impl Iterator<Item = &'a Lp>) -> Vec<u64> {
+    let mut by_index: Vec<&Lp> = lps.collect();
+    by_index.sort_by_key(|l| l.index);
+    let mut cores: Vec<(u8, u64)> = Vec::new();
+    for l in by_index {
+        match cores.iter_mut().find(|c| c.0 == l.core) {
+            Some(c) => c.1 |= 1 << l.index,
+            None => cores.push((l.core, 1 << l.index)),
         }
-        None => spread(i, n, cores),
     }
+    cores.into_iter().map(|(_, m)| m).collect()
+}
+
+struct Domain {
+    l3: u32,
+    cores: Vec<u64>,
+}
+
+fn domains(lps: &[Lp]) -> Vec<Domain> {
+    let mut llcs: Vec<u8> = lps.iter().map(|l| l.llc).collect();
+    llcs.sort_unstable();
+    llcs.dedup();
+    llcs.into_iter()
+        .map(|llc| {
+            let mine = || lps.iter().filter(move |l| l.llc == llc);
+            Domain { l3: mine().map(|l| l.l3).max().unwrap_or(0), cores: core_masks(mine()) }
+        })
+        .collect()
+}
+
+fn cache_domain(domains: &[Domain]) -> Option<usize> {
+    let mut sizes: Vec<(u32, usize)> = domains.iter().enumerate().map(|(d, x)| (x.l3, d)).collect();
+    sizes.sort_unstable_by_key(|s| std::cmp::Reverse(s.0));
+    match sizes[..] {
+        [(big, d), (next, _), ..] if next > 0 && u64::from(big) * 2 >= u64::from(next) * 3 => Some(d),
+        _ => None,
+    }
+}
+
+fn llc_spread(n: u32, domains: &[Domain]) -> Option<Vec<u64>> {
+    let cores = domains.iter().flat_map(|d| &d.cores);
+    if n.saturating_mul(2) > cores.clone().map(|c| c.count_ones()).sum() || n as usize > cores.count() {
+        return None;
+    }
+    let mut count = vec![0usize; domains.len()];
+    let home: Vec<usize> = (0..n)
+        .map(|_| {
+            let d = (1..domains.len()).fold(0, |b, d| if domains[d].cores.len() * (count[b] + 1) > domains[b].cores.len() * (count[d] + 1) { d } else { b });
+            count[d] += 1;
+            d
+        })
+        .collect();
+    let mut placed = vec![0usize; domains.len()];
+    Some(
+        home.into_iter()
+            .map(|d| {
+                let (cores, k, j) = (&domains[d].cores, count[d], placed[d]);
+                placed[d] += 1;
+                let c = cores.len();
+                cores[j * c / k..(j + 1) * c / k].iter().fold(0, |m, x| m | x)
+            })
+            .collect(),
+    )
+}
+
+fn share_on(i: u32, n: u32, lps: &[Lp]) -> Option<u64> {
+    if hybrid(lps) {
+        let (order, e_count) = hybrid_order(lps);
+        return spread_on(i, n, &order, e_count);
+    }
+    let mut domains = domains(lps);
+    if domains.len() < 2 {
+        return round_robin(i, n, lps);
+    }
+    if let Some(d) = cache_domain(&domains) {
+        let cache = domains.remove(d);
+        domains.push(cache);
+    }
+    llc_spread(n, &domains)?.get(i as usize).copied()
+}
+
+fn round_robin(i: u32, n: u32, lps: &[Lp]) -> Option<u64> {
+    let mut order: Vec<u32> = lps.iter().map(|l| l.index).collect();
+    order.sort_unstable();
+    spread_on(i, n, &order, order.len())
+}
+
+fn best_cores(lps: &[Lp]) -> Vec<u64> {
+    if hybrid(lps) {
+        let top = lps.iter().map(|l| l.class).max().unwrap_or(0);
+        return core_masks(lps.iter().filter(|l| l.class == top));
+    }
+    let mut domains = domains(lps);
+    match cache_domain(&domains) {
+        Some(d) => domains.swap_remove(d).cores,
+        None => core_masks(lps.iter()),
+    }
+}
+
+fn reserve(lps: &[Lp]) -> Option<u64> {
+    let want = (lps.len() / 4).max(2);
+    let mut kept = 0u64;
+    for core in best_cores(lps) {
+        if kept.count_ones() as usize >= want {
+            break;
+        }
+        kept |= core;
+    }
+    (lps.len() >= 3 * kept.count_ones() as usize).then_some(kept)
+}
+
+fn without(lps: &[Lp], mask: u64) -> Vec<Lp> {
+    lps.iter().filter(|l| mask >> l.index & 1 == 0).copied().collect()
 }
 
 pub fn clamp_affinity(mask: u64, system: u64) -> Option<u64> {
@@ -637,7 +931,7 @@ pub(crate) fn new_job() -> Result<Job> {
     unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map(|h| Job(unsafe { Owned::new(h) })).map_err(|e| AppError::Internal(e.message()))
 }
 
-fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
+pub(crate) fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
     let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
         ControlFlags: match cap {
             Some(_) => JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
@@ -658,38 +952,72 @@ fn set_cap(job: &Job, cap: Option<u8>) -> Result<()> {
     .map_err(|e| AppError::Internal(tr!("Could not set the CPU limit: {why}", why = e.message())))
 }
 
-// A control mask of 0 is the documented way back to what the system manages.
-fn set_eco(pid: u32, t0: u64, on: bool) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tier {
+    Eco,
+    Normal,
+    Boost,
+}
+
+impl Tier {
+    fn of(l: &Limits) -> Tier {
+        match (l.boost, l.eco) {
+            (true, _) => Tier::Boost,
+            (false, true) => Tier::Eco,
+            (false, false) => Tier::Normal,
+        }
+    }
+}
+
+// A control mask of 0 is the documented way back to what the system manages; a control bit with its state bit
+// clear is the documented way to opt out of throttling (HighQoS).
+fn set_tier(pid: u32, t0: u64, tier: Tier) -> Result<()> {
     let h = client(pid, t0, PROCESS_SET_INFORMATION)?;
-    let throttling = |mask: u32| {
-        let state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: mask, StateMask: mask };
+    let throttling = |control: u32, state: u32| {
+        let state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: control, StateMask: state };
         // SAFETY: `h` is live with PROCESS_SET_INFORMATION; `state` is a local of the size passed.
         unsafe { SetProcessInformation(*h, ProcessPowerThrottling, (&raw const state).cast(), size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32) }
     };
-    let memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: if on { MEMORY_PRIORITY_VERY_LOW } else { MEMORY_PRIORITY_NORMAL } };
+    let eco = tier == Tier::Eco;
+    let memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: if eco { MEMORY_PRIORITY_VERY_LOW } else { MEMORY_PRIORITY_NORMAL } };
     // SAFETY: as above, for `memory`.
     let memory = unsafe { SetProcessInformation(*h, ProcessMemoryPriority, (&raw const memory).cast(), size_of::<MEMORY_PRIORITY_INFORMATION>() as u32) };
     match memory {
-        Err(e) if on => return Err(failed(pid, e)),
+        Err(e) if eco => return Err(failed(pid, e)),
         Err(e) => log::warn!("process {pid}: memory priority not put back: {e}"),
         Ok(()) => {}
     }
     // In one call: each replaces both masks of the one before.
-    let done = match on {
-        true => throttling(PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION).or_else(|e| {
+    let both = |mask: u32| throttling(mask, mask);
+    let done = match tier {
+        Tier::Eco => both(PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION).or_else(|e| {
             log::debug!("process {pid}: timer resolution requests not ignored: {e}");
-            throttling(PROCESS_POWER_THROTTLING_EXECUTION_SPEED)
+            both(PROCESS_POWER_THROTTLING_EXECUTION_SPEED)
         }),
-        false => throttling(0),
+        Tier::Normal => both(0),
+        Tier::Boost => throttling(PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0),
     };
     done.map_err(|e| failed(pid, e))?;
+    let (class, gpu, io) = match tier {
+        Tier::Eco => (BELOW_NORMAL_PRIORITY_CLASS, GPU_BELOW_NORMAL, IO_LOW),
+        Tier::Normal => (NORMAL_PRIORITY_CLASS, GPU_NORMAL, IO_NORMAL),
+        Tier::Boost => (ABOVE_NORMAL_PRIORITY_CLASS, GPU_ABOVE_NORMAL, IO_NORMAL),
+    };
     // SAFETY: as above.
-    unsafe { SetPriorityClass(*h, if on { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) }.map_err(|e| failed(pid, e))?;
-    let st = unsafe { D3DKMTSetProcessSchedulingPriorityClass(*h, if on { GPU_BELOW_NORMAL } else { GPU_NORMAL }) };
+    unsafe { SetPriorityClass(*h, class) }.map_err(|e| failed(pid, e))?;
+    let st = unsafe { D3DKMTSetProcessSchedulingPriorityClass(*h, gpu) };
     if st < 0 {
         log::debug!("process {pid}: GPU priority not set: {st:#x}");
     }
+    let st = set_io_priority(*h, io);
+    if st < 0 {
+        log::debug!("process {pid}: disk priority not set: {st:#x}");
+    }
     Ok(())
+}
+
+fn set_io_priority(h: HANDLE, priority: u32) -> i32 {
+    unsafe { NtSetInformationProcess(h, PROCESS_IO_PRIORITY, (&raw const priority).cast(), size_of::<u32>() as u32) }
 }
 
 fn client(pid: u32, t0: u64, rights: PROCESS_ACCESS_RIGHTS) -> Result<Owned<HANDLE>> {
@@ -711,10 +1039,10 @@ mod tests {
     use std::process::{Child, Command, Stdio};
 
     use windows::Win32::Foundation::E_INVALIDARG;
-    use windows::Win32::System::Threading::GetProcessInformation;
+    use windows::Win32::System::Threading::{GetPriorityClass, GetProcessInformation, PROCESS_QUERY_INFORMATION};
 
     use super::*;
-    use crate::instances::process::start_time;
+    use crate::instances::process::{NtQueryInformationProcess, start_time};
 
     fn ping() -> (Child, u32, u64) {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -784,6 +1112,22 @@ mod tests {
         }
     }
 
+    fn io_priority(h: HANDLE) -> u32 {
+        let mut priority = u32::MAX;
+        let st = unsafe { NtQueryInformationProcess(h, PROCESS_IO_PRIORITY, (&raw mut priority).cast(), size_of::<u32>() as u32, std::ptr::null_mut()) };
+        assert!(st >= 0, "{st:#x}");
+        priority
+    }
+
+    #[test]
+    fn disk_priority_goes_low_and_back_to_normal() {
+        let own = unsafe { windows::Win32::System::Threading::GetCurrentProcess() };
+        assert!(set_io_priority(own, IO_LOW) >= 0);
+        assert_eq!(io_priority(own), IO_LOW);
+        assert!(set_io_priority(own, IO_NORMAL) >= 0);
+        assert_eq!(io_priority(own), IO_NORMAL);
+    }
+
     fn gpu_class(pid: u32) -> Option<i32> {
         let h = open(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
         let mut class = -1;
@@ -794,17 +1138,47 @@ mod tests {
     #[test]
     fn efficiency_mode_holds_and_goes_back_to_the_system() {
         let (mut child, pid, t0) = ping();
-        set_eco(pid, t0, true).unwrap();
+        set_tier(pid, t0, Tier::Eco).unwrap();
         let both = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
         if let Some(masks) = throttling(pid) {
             assert_eq!(masks, (both, both));
         }
         assert!(matches!(gpu_class(pid), None | Some(GPU_BELOW_NORMAL)));
-        set_eco(pid, t0, false).unwrap();
+        let io = || io_priority(*open(pid, PROCESS_QUERY_INFORMATION).unwrap());
+        assert_eq!(io(), IO_LOW);
+        set_tier(pid, t0, Tier::Normal).unwrap();
         if let Some(masks) = throttling(pid) {
             assert_eq!(masks, (0, 0));
         }
         assert!(matches!(gpu_class(pid), None | Some(GPU_NORMAL)));
+        assert_eq!(io(), IO_NORMAL);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn boost_raises_a_client_and_a_restart_puts_it_back() {
+        let (mut child, pid, t0) = ping();
+        let l = Limiter::new();
+        let priority = || unsafe { GetPriorityClass(*open(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap()) };
+        let io = || io_priority(*open(pid, PROCESS_QUERY_INFORMATION).unwrap());
+        l.apply("i", pid, t0, Limits { eco: true, ..Limits::default() }).unwrap();
+        l.apply("i", pid, t0, Limits { boost: true, ..Limits::default() }).unwrap();
+        assert_eq!(l.in_force(), [("i".to_owned(), Limits { boost: true, ..Limits::default() })]);
+        assert_eq!(priority(), ABOVE_NORMAL_PRIORITY_CLASS.0);
+        if let Some(masks) = throttling(pid) {
+            assert_eq!(masks, (PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0));
+        }
+        assert!(matches!(gpu_class(pid), None | Some(GPU_ABOVE_NORMAL)));
+        assert_eq!(io(), IO_NORMAL);
+        l.apply("i", pid, t0, Limits { eco: true, ..Limits::default() }).unwrap();
+        assert_eq!(priority(), BELOW_NORMAL_PRIORITY_CLASS.0, "straight to efficiency mode");
+        l.apply("i", pid, t0, Limits { boost: true, ..Limits::default() }).unwrap();
+        reset_followed(pid, t0);
+        assert_eq!(priority(), NORMAL_PRIORITY_CLASS.0);
+        if let Some(masks) = throttling(pid) {
+            assert_eq!(masks, (0, 0));
+        }
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -929,7 +1303,7 @@ mod tests {
     fn a_refused_cap_keeps_the_other_limits_and_the_pin() {
         let (mut child, pid, t0) = ping();
         let l = Limiter::new();
-        let bad = Limits { cpu_cap: Some(0), affinity: Some(1), trim_every_min: Some(5), eco: true };
+        let bad = Limits { cpu_cap: Some(0), affinity: Some(1), trim_every_min: Some(5), eco: true, boost: false };
         assert!(l.apply("i", pid, t0, bad).is_err());
         assert_eq!(l.uncapped(), ["i"]);
         assert_eq!(affinity(pid), 1, "cores set all the same");
@@ -957,8 +1331,8 @@ mod tests {
 
     #[test]
     fn hybrid_spread_fills_e_cores_first() {
-        let p = (0..12).map(|i| Lp { index: i, core: (i / 2 * 2) as u8, class: 1 });
-        let e = (12..20).map(|i| Lp { index: i, core: i as u8, class: 0 });
+        let p = (0..12).map(|i| Lp { index: i, core: (i / 2 * 2) as u8, class: 1, llc: 0, l3: 0 });
+        let e = (12..20).map(|i| Lp { index: i, core: i as u8, class: 0, llc: 0, l3: 0 });
         let lps: Vec<Lp> = p.chain(e).collect();
         let (order, e_count) = hybrid_order(&lps);
         assert_eq!(e_count, 8);
@@ -976,11 +1350,94 @@ mod tests {
         assert_eq!(spread_on(0, 11, &order, e_count), None);
     }
 
+    const MB: u32 = 1024 * 1024;
+
+    fn amd(cores: u32, l3: &[u32]) -> Vec<Lp> {
+        let per = 2 * cores / l3.len() as u32;
+        (0..2 * cores).map(|i| Lp { index: i, core: (i / 2 * 2) as u8, class: 0, llc: (i / per * per) as u8, l3: l3[(i / per) as usize] }).collect()
+    }
+
+    fn whole_cores(from: u32, count: u32) -> Vec<u64> {
+        (from..from + count).map(|c| 0b11 << (2 * c)).collect()
+    }
+
+    fn inside_one(mask: u64, domains: &[u64]) -> bool {
+        domains.iter().any(|d| mask & !d == 0)
+    }
+
+    #[test]
+    fn intel_hybrid_keeps_its_spread_and_names_p_cores_best() {
+        let p = (0..16).map(|i| Lp { index: i, core: (i / 2 * 2) as u8, class: 1, llc: 0, l3: 36 * MB });
+        let e = (16..32).map(|i| Lp { index: i, core: i as u8, class: 0, llc: 0, l3: 36 * MB });
+        let mut lps: Vec<Lp> = p.chain(e).collect();
+        assert_eq!(best_cores(&lps), whole_cores(0, 8));
+        let (order, e_count) = hybrid_order(&lps);
+        let before: Vec<Option<u64>> = (2..=17).flat_map(|n| (0..n).map(move |i| (i, n))).map(|(i, n)| spread_on(i, n, &order, e_count)).collect();
+        let now = |lps: &[Lp]| (2..=17).flat_map(|n| (0..n).map(move |i| (i, n))).map(|(i, n)| share_on(i, n, lps)).collect::<Vec<_>>();
+        assert_eq!(now(&lps), before);
+        for l in lps.iter_mut().filter(|l| l.class == 0) {
+            l.llc = 16;
+        }
+        assert_eq!(now(&lps), before, "an E-core island with its own cache changes nothing");
+    }
+
+    #[test]
+    fn dual_ccd_x3d_keeps_clients_inside_one_ccd_and_names_the_cache_ccd_best() {
+        let lps = amd(16, &[96 * MB, 32 * MB]);
+        let (cache, plain) = (0xFFFF, 0xFFFF_0000);
+        assert_eq!(cache_domain(&domains(&lps)), Some(0));
+        assert_eq!(best_cores(&lps), whole_cores(0, 8));
+        assert_eq!(share_on(0, 2, &lps), Some(plain), "the first client goes to the plain CCD");
+        assert_eq!(share_on(1, 2, &lps), Some(cache));
+        let three: Vec<u64> = (0..3).map(|i| share_on(i, 3, &lps).unwrap()).collect();
+        assert_eq!(three, [0xFF << 16, cache, 0xFF << 24], "two of three on the plain CCD, whole cores");
+        for n in 2..=16 {
+            let all: Vec<u64> = (0..n).map(|i| share_on(i, n, &lps).unwrap()).collect();
+            assert!(all.iter().all(|&m| m != 0 && inside_one(m, &[cache, plain])), "{n} clients never straddle");
+            assert_eq!(all.iter().map(|m| m.count_ones()).sum::<u32>(), 32, "{n} clients use every thread once");
+            assert!(all.iter().all(|m| m.count_ones() % 2 == 0), "{n} clients get whole cores");
+        }
+        assert_eq!(share_on(0, 17, &lps), None);
+    }
+
+    #[test]
+    fn dual_ccd_without_extra_cache_splits_by_ccd_and_has_no_cache_ccd() {
+        let lps = amd(16, &[32 * MB, 32 * MB]);
+        assert_eq!(cache_domain(&domains(&lps)), None);
+        assert_eq!(best_cores(&lps), whole_cores(0, 16));
+        assert_eq!((share_on(0, 2, &lps), share_on(1, 2, &lps)), (Some(0xFFFF), Some(0xFFFF_0000)));
+        let four: Vec<u64> = (0..4).map(|i| share_on(i, 4, &lps).unwrap()).collect();
+        assert_eq!(four, [0xFF, 0xFF << 16, 0xFF00, 0xFF << 24]);
+        let six: Vec<u64> = (0..6).map(|i| share_on(i, 6, &lps).unwrap()).collect();
+        assert!(six.iter().all(|&m| inside_one(m, &[0xFFFF, 0xFFFF_0000])));
+        assert_eq!(six.iter().fold(0, |m, s| m | s), u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn single_ccd_keeps_the_round_robin_and_names_the_first_cores_best() {
+        let lps = amd(8, &[96 * MB]);
+        assert_eq!(cache_domain(&domains(&lps)), None);
+        assert_eq!(best_cores(&lps), whole_cores(0, 8));
+        for n in 2..=9 {
+            assert!((0..n).all(|i| share_on(i, n, &lps) == spread(i, n, 16)));
+        }
+    }
+
+    #[test]
+    fn a_cache_ccd_needs_to_be_clearly_bigger() {
+        let sized = |l3: &[u32]| domains(&amd(16, l3));
+        assert_eq!(cache_domain(&sized(&[32 * MB, 96 * MB])), Some(1));
+        assert_eq!(cache_domain(&sized(&[32 * MB, 40 * MB])), None);
+        assert_eq!(cache_domain(&sized(&[96 * MB, 0])), None, "an unknown size names nothing");
+        assert_eq!(cache_domain(&sized(&[96 * MB, 96 * MB])), None);
+    }
+
     #[test]
     fn the_cpu_topology_reads() {
         let n = std::thread::available_parallelism().map_or(1, |n| n.get());
         assert!(topology().as_ref().is_none_or(|t| t.len() <= n));
         assert!(efficiency_classes().len() <= 64);
+        assert!(l3_caches().iter().all(|&(mask, size)| mask != 0 && size > 0));
     }
 
     #[test]
@@ -1005,14 +1462,14 @@ mod tests {
         let now = Instant::now() + Duration::from_secs(1000);
         assert_eq!(
             summary(None, false, true, now),
-            "CPU cap none, efficiency mode off, cores all, trim every off; limits last set never, last trimmed never; in a job from before a RoALT restart: false; in front or played: true"
+            "CPU cap none, efficiency mode off, boost off, cores all, trim every off; limits last set never, last trimmed never; in a job from before a RoALT restart: false; in front or played: true"
         );
         let mut a = Applied::new(7, 9);
-        a.limits = Limits { cpu_cap: Some(25), eco: true, affinity: Some(0xF), trim_every_min: Some(10) };
+        a.limits = Limits { cpu_cap: Some(25), eco: true, affinity: Some(0xF), trim_every_min: Some(10), boost: false };
         (a.changed, a.trimmed_at) = (Some(now - Duration::from_secs(312)), Some(now - Duration::from_secs(4)));
         assert_eq!(
             summary(Some(&a), true, false, now),
-            "CPU cap 25 %, efficiency mode on, cores 0xf, trim every 10 min; limits last set 312 s before, last trimmed 4 s before; in a job from before a RoALT restart: true; in front or played: false"
+            "CPU cap 25 %, efficiency mode on, boost off, cores 0xf, trim every 10 min; limits last set 312 s before, last trimmed 4 s before; in a job from before a RoALT restart: true; in front or played: false"
         );
     }
 
@@ -1114,42 +1571,42 @@ mod tests {
         let c = |id: &str, pid| (id.to_owned(), pid, 1, none);
         let no_own = HashMap::new();
         let lighter = Settings { adaptive: crate::model::Adaptive { enabled: true, background: Limits { cpu_cap: Some(10), ..none } }, ..v.clone() };
-        let p = plan(&[c("a", 10), c("b", 20)], &v, None, 4, &[], &[], &[], &HashMap::from([("b".to_owned(), lighter)]), false);
+        let p = plan(&[c("a", 10), c("b", 20)], &v, None, cpu(4), &[], &[], &[], &HashMap::from([("b".to_owned(), lighter)]), false, &MainFirst::default());
         assert_eq!((p[0].3.cpu_cap, p[1].3.cpu_cap), (Some(25), Some(10)));
         let rule = crate::performance::Profile { adaptive: Some(crate::model::Adaptive { enabled: true, background: Limits { cpu_cap: Some(15), ..none } }), ..Default::default() };
         let ruled = crate::performance::layered(&v, Some(&rule), None).into_owned();
-        let p = plan(&[c("a", 10), c("b", 20)], &v, None, 4, &[], &[], &[], &HashMap::from([("a".to_owned(), ruled)]), false);
+        let p = plan(&[c("a", 10), c("b", 20)], &v, None, cpu(4), &[], &[], &[], &HashMap::from([("a".to_owned(), ruled)]), false, &MainFirst::default());
         assert_eq!((p[0].3.cpu_cap, p[1].3.cpu_cap), (Some(15), Some(25)), "a game rule's background limits");
-        let p = plan(&[c("a", 10), c("b", 20)], &v, Some(20), 4, &[], &[], &[], &no_own, false);
+        let p = plan(&[c("a", 10), c("b", 20)], &v, Some(20), cpu(4), &[], &[], &[], &no_own, false, &MainFirst::default());
         assert_eq!(p[0].3, Limits { trim_every_min: Some(15), affinity: Some(0b0101), ..bg });
         assert_eq!(p[1].3, none);
-        assert_eq!(plan(&[c("a", 10)], &v, None, 4, &[], &[], &[], &no_own, false)[0].3.affinity, None);
+        assert_eq!(plan(&[c("a", 10)], &v, None, cpu(4), &[], &[], &[], &no_own, false, &MainFirst::default())[0].3.affinity, None);
 
         v.fair_cap = true;
-        let p = plan(&[c("a", 10), c("b", 20), c("c", 30)], &v, None, 6, &[], &["b".to_owned()], &[], &no_own, false);
+        let p = plan(&[c("a", 10), c("b", 20), c("c", 30)], &v, None, cpu(6), &[], &["b".to_owned()], &[], &no_own, false, &MainFirst::default());
         assert_eq!(p[0].3.cpu_cap, Some(25));
         assert_eq!(p[1].3, none);
         v.fair_cap = false;
 
         let three = [c("a", 10), c("b", 20), c("c", 30)];
-        assert_eq!(plan(&three, &v, None, 4, &[], &[], &[], &no_own, false)[0].3.affinity, None);
-        assert_eq!(plan(&three, &v, None, 4, &[], &[], &["a".to_owned()], &no_own, false)[0].3.affinity, Some(0b1001));
+        assert_eq!(plan(&three, &v, None, cpu(4), &[], &[], &[], &no_own, false, &MainFirst::default())[0].3.affinity, None);
+        assert_eq!(plan(&three, &v, None, cpu(4), &[], &[], &["a".to_owned()], &no_own, false, &MainFirst::default())[0].3.affinity, Some(0b1001));
 
         v.mem_throttle = crate::model::MemThrottle { mb: 4_096, cpu_cap: 10 };
         let held = ["b".to_owned()];
-        let p = plan(&[c("a", 10), c("b", 20)], &v, Some(20), 4, &held, &[], &[], &no_own, false);
+        let p = plan(&[c("a", 10), c("b", 20)], &v, Some(20), cpu(4), &held, &[], &[], &no_own, false, &MainFirst::default());
         assert_eq!((p[0].3.cpu_cap, p[1].3.cpu_cap), (Some(25), Some(10)));
         let tight = Limits { cpu_cap: Some(5), ..none };
-        assert_eq!(plan(&[("b".to_owned(), 20, 1, tight)], &v, None, 4, &held, &[], &[], &no_own, false)[0].3.cpu_cap, Some(5), "its own tighter cap");
+        assert_eq!(plan(&[("b".to_owned(), 20, 1, tight)], &v, None, cpu(4), &held, &[], &[], &no_own, false, &MainFirst::default())[0].3.cpu_cap, Some(5), "its own tighter cap");
         v.mem_throttle.mb = 0;
-        assert_eq!(plan(&[c("b", 20)], &v, Some(20), 4, &held, &[], &[], &no_own, false)[0].3.cpu_cap, None, "off");
+        assert_eq!(plan(&[c("b", 20)], &v, Some(20), cpu(4), &held, &[], &[], &no_own, false, &MainFirst::default())[0].3.cpu_cap, None, "off");
     }
 
     #[test]
     fn the_load_shield_tightens_only_the_clients_that_are_not_free() {
         for (n, cores) in [(1, 1), (1, 4), (2, 4), (7, 4), (7, 16), (40, 64), (u32::MAX, 2)] {
             let s = shield_cap(n, cores);
-            assert!(s <= fair_cap(n, cores) && s >= 1 && s <= 100);
+            assert!(s <= fair_cap(n, cores) && (1..=100).contains(&s));
             assert!(u32::from(s) >= FLOOR.div_ceil(cores).min(100));
         }
         let v = Settings::default();
@@ -1157,14 +1614,167 @@ mod tests {
         let own = Limits { cpu_cap: Some(80), ..none };
         let clients = [("a".to_owned(), 10, 1, none), ("front".to_owned(), 20, 1, none), ("free".to_owned(), 30, 1, none), ("own".to_owned(), 40, 1, own)];
         let free = ["free".to_owned()];
-        let off = plan(&clients, &v, Some(20), 4, &[], &free, &[], &HashMap::new(), false);
-        let on = plan(&clients, &v, Some(20), 4, &[], &free, &[], &HashMap::new(), true);
+        let off = plan(&clients, &v, Some(20), cpu(4), &[], &free, &[], &HashMap::new(), false, &MainFirst::default());
+        let on = plan(&clients, &v, Some(20), cpu(4), &[], &free, &[], &HashMap::new(), true, &MainFirst::default());
         assert_eq!(off[0].3.cpu_cap, None);
         assert_eq!(on[0].3.cpu_cap, Some(shield_cap(4, 4)));
         assert_eq!(on[1..], off[1..], "front, free and own caps as they were");
         let mut fair = v.clone();
         fair.fair_cap = true;
-        assert_eq!(plan(&clients, &fair, None, 4, &[], &free, &[], &HashMap::new(), true)[0].3.cpu_cap, Some(shield_cap(4, 4)), "tighter than the fair cap");
+        assert_eq!(plan(&clients, &fair, None, cpu(4), &[], &free, &[], &HashMap::new(), true, &MainFirst::default())[0].3.cpu_cap, Some(shield_cap(4, 4)), "tighter than the fair cap");
+    }
+
+    fn cpu(cores: u32) -> Cpu<'static> {
+        Cpu { cores, lps: None }
+    }
+
+    fn c(id: &str, pid: u32) -> (String, u32, u64, Limits) {
+        (id.to_owned(), pid, 1, Limits::default())
+    }
+
+    fn main_first(levels: &[(&str, u8, Option<u8>)]) -> MainFirst {
+        let levels = levels.iter().map(|(id, level, cap)| ((*id).to_owned(), super::super::tuner::Lv { level: *level, cap: *cap })).collect();
+        MainFirst { mains: vec!["main".to_owned()], loading: Vec::new(), levels: Arc::new(levels) }
+    }
+
+    #[test]
+    fn the_main_runs_free_and_boosted_whatever_holds_the_others() {
+        let bg = Limits { cpu_cap: Some(25), eco: true, ..Limits::default() };
+        let v = Settings {
+            fair_cap: true,
+            adaptive: crate::model::Adaptive { enabled: true, background: bg },
+            mem_throttle: crate::model::MemThrottle { mb: 4_096, cpu_cap: 10 },
+            ..Settings::default()
+        };
+        let own = Limits { cpu_cap: Some(40), eco: true, trim_every_min: Some(5), affinity: Some(0b11), boost: false };
+        let clients = [("main".to_owned(), 10, 1, own), c("alt", 20), c("front", 30)];
+        let throttled = ["main".to_owned(), "alt".to_owned()];
+        let p = plan(&clients, &v, Some(30), cpu(4), &throttled, &[], &[], &HashMap::new(), true, &main_first(&[]));
+        assert_eq!(p[0].3, Limits { affinity: Some(0b11), boost: true, ..Limits::default() }, "its own cores, nothing else");
+        assert_eq!(p[1].3.cpu_cap, Some(10));
+        assert!(p.iter().skip(1).all(|x| !x.3.boost));
+        let off = plan(&clients, &v, Some(30), cpu(4), &throttled, &[], &[], &HashMap::new(), true, &MainFirst::default());
+        assert_eq!((off[0].3.cpu_cap, off[0].3.boost), (Some(10), false), "without Main first it is held like any other");
+        let asked = [("alt".to_owned(), 20, 1, Limits { boost: true, ..Limits::default() })];
+        assert!(!plan(&asked, &v, Some(20), cpu(4), &[], &[], &[], &HashMap::new(), false, &MainFirst::default())[0].3.boost, "only the main is boosted");
+    }
+
+    #[test]
+    fn the_best_cores_are_kept_for_the_main_only_while_the_alts_have_room() {
+        assert_eq!(reserve(&amd(8, &[32 * MB])), Some(0xF), "2 of 8 cores");
+        assert_eq!(reserve(&amd(4, &[16 * MB])), Some(0b11));
+        assert_eq!(reserve(&amd(2, &[8 * MB])), None, "too few to share");
+        assert_eq!(reserve(&amd(16, &[96 * MB, 32 * MB])), Some(0xFF), "on the cache CCD");
+        let p = (0..16).map(|i| Lp { index: i, core: (i / 2 * 2) as u8, class: 1, llc: 0, l3: 36 * MB });
+        let e = (16..32).map(|i| Lp { index: i, core: i as u8, class: 0, llc: 0, l3: 36 * MB });
+        let hybrid: Vec<Lp> = p.chain(e).collect();
+        assert_eq!(reserve(&hybrid), Some(0xFF), "4 P-cores");
+        for lps in [&amd(16, &[96 * MB, 32 * MB]), &hybrid] {
+            let cpu = Cpu { cores: 32, lps: Some(lps) };
+            for n in 1..=12 {
+                let all: Vec<u64> = (0..n).map(|i| cpu.share(i, n, true).unwrap()).collect();
+                assert!(all.iter().all(|&m| m != 0 && m & 0xFF == 0), "{n} alts off the best cores");
+            }
+        }
+        let x3d = amd(16, &[96 * MB, 32 * MB]);
+        assert!((0..6).all(|i| inside_one(Cpu { cores: 32, lps: Some(&x3d) }.share(i, 6, true).unwrap(), &[0xFFFF, 0xFFFF_0000])));
+
+        let lps = amd(8, &[32 * MB]);
+        let here = Cpu { cores: 16, lps: Some(&lps) };
+        let mut v = Settings { auto_spread: true, ..Settings::default() };
+        let fleet = |alts: u32| std::iter::once(c("main", 1)).chain((0..alts).map(|k| c(&format!("alt{k}"), 10 + k))).collect::<Vec<_>>();
+        let four = fleet(4);
+        let p = plan(&four, &v, None, here, &[], &[], &[], &HashMap::new(), false, &main_first(&[]));
+        assert_eq!(p[0].3.affinity, None, "the main keeps every core");
+        let alts: Vec<u64> = p[1..].iter().map(|x| x.3.affinity.unwrap()).collect();
+        assert!(alts.iter().all(|m| m & 0xF == 0));
+        assert_eq!(alts.iter().fold(0, |m, a| m | a), 0xFFF0);
+        let p = plan(&fleet(7), &v, None, here, &[], &[], &[], &HashMap::new(), false, &main_first(&[]));
+        assert_eq!(p[1].3.affinity, share_on(0, 7, &lps), "7 alts don't fit in 12 threads: the usual spread");
+        let p = plan(&four, &v, None, here, &[], &[], &[], &HashMap::new(), false, &MainFirst::default());
+        assert!(p.iter().any(|x| x.3.affinity.unwrap() & 0xF != 0), "nothing kept without a main");
+        let uncapped = ["alt0".to_owned()];
+        let p = plan(&four, &v, None, here, &[], &[], &uncapped, &HashMap::new(), false, &main_first(&[]));
+        assert_eq!(p[1].3.affinity, Some(pin(0, 4, 16) & 0xFFF0), "a refused cap is pinned off the best cores too");
+        v.auto_spread = false;
+        let p = plan(&four, &v, None, here, &[], &[], &[], &HashMap::new(), false, &main_first(&[]));
+        assert!(p[1..].iter().all(|x| x.3.affinity == Some(0xFFF0)), "no spread: every alt gets all the rest");
+        assert!(plan(&four, &v, None, here, &[], &[], &[], &HashMap::new(), false, &MainFirst::default()).iter().all(|x| x.3.affinity.is_none()));
+    }
+
+    #[test]
+    fn tuner_levels_hold_back_only_eligible_alts_and_compose_as_a_min() {
+        let none = Limits::default();
+        let mut v = Settings { auto_spread: true, ..Settings::default() };
+        let own = |cpu_cap, affinity| Limits { cpu_cap, affinity, ..none };
+        let clients = [
+            c("main", 10),
+            c("alt", 20),
+            c("front", 30),
+            c("free", 40),
+            ("cap".to_owned(), 50, 1, own(Some(80), None)),
+            ("cores".to_owned(), 60, 1, own(None, Some(0b1))),
+            c("eco", 70),
+            c("refused", 80),
+        ];
+        let free = ["free".to_owned()];
+        let refused = ["refused".to_owned()];
+        let mut levels: Vec<(&str, u8, Option<u8>)> = ["alt", "front", "free", "cap", "cores", "refused"].iter().map(|id| (*id, 2, Some(8))).collect();
+        levels.push(("eco", 1, None));
+        let calm = plan(&clients, &v, Some(30), cpu(16), &[], &free, &refused, &HashMap::new(), false, &main_first(&[]));
+        let held = plan(&clients, &v, Some(30), cpu(16), &[], &free, &refused, &HashMap::new(), false, &main_first(&levels));
+        assert_eq!(held[0], calm[0], "MAIN is never held back");
+        assert_eq!(held[1].3, Limits { cpu_cap: Some(8), eco: true, ..calm[1].3 });
+        assert!(calm[1].3.affinity.is_some() && held[6].3.affinity == calm[6].3.affinity, "eco leaves the cores as they were");
+        assert_eq!(held[2..6], calm[2..6], "in front, free, its own cap, its own cores: left alone");
+        assert_eq!(held[6].3, Limits { eco: true, ..calm[6].3 });
+        assert_eq!(held[7].3, Limits { eco: true, ..calm[7].3 }, "a refused cap stays at eco");
+
+        let alt = |v: &Settings, throttled: &[String], shield| plan(&clients, v, Some(30), cpu(16), throttled, &free, &refused, &HashMap::new(), shield, &main_first(&levels))[1].3.cpu_cap;
+        v.mem_throttle = crate::model::MemThrottle { mb: 4_096, cpu_cap: 5 };
+        assert_eq!(alt(&v, &["alt".to_owned()], false), Some(5), "the memory throttle is tighter");
+        v.mem_throttle.mb = 0;
+        v.fair_cap = true;
+        assert_eq!((fair_cap(8, 16), alt(&v, &[], false)), (9, Some(8)), "tighter than the fair cap");
+        assert_eq!((shield_cap(8, 16), alt(&v, &[], true)), (4, Some(4)), "the load shield is tighter");
+    }
+
+    #[test]
+    fn the_lease_puts_base_caps_back_and_the_next_sync_reapplies() {
+        use windows::Win32::System::JobObjects::QueryInformationJobObject;
+        let rate = |l: &Limiter| {
+            let map = l.applied.lock().unwrap();
+            let mut info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+            // SAFETY: `info` is a local of the size passed; the job is live.
+            unsafe { QueryInformationJobObject(Some(*map["i"].job.as_ref().unwrap().0), JobObjectCpuRateControlInformation, (&raw mut info).cast(), size_of_val(&info) as u32, None) }.unwrap();
+            let rate = unsafe { info.Anonymous.CpuRate };
+            rate / 100
+        };
+        let (mut child, pid, t0) = ping();
+        let l = Limiter::new();
+        l.apply("i", pid, t0, Limits { cpu_cap: Some(10), ..Limits::default() }).unwrap();
+        l.lease(&[("i".to_owned(), Some(30))]);
+        let touched = super::super::tuner::restore_leased();
+        assert_eq!(rate(&l), 30, "back on its base cap");
+        assert_eq!(touched, [("i".to_owned(), Some(30))]);
+        l.resync(&touched);
+        l.apply("i", pid, t0, Limits { cpu_cap: Some(10), ..Limits::default() }).unwrap();
+        assert_eq!(rate(&l), 10, "the Limiter knew the lease moved it, so the Tuner cap is set again");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn loading_alts_get_efficiency_mode_but_no_cap_while_a_main_runs() {
+        let v = Settings { fair_cap: true, ..Settings::default() };
+        let clients = [c("main", 10), c("loading", 20), c("front", 30)];
+        let loading = ["loading".to_owned(), "front".to_owned()];
+        let first = MainFirst { loading: loading.to_vec(), ..main_first(&[]) };
+        let p = plan(&clients, &v, Some(30), cpu(4), &[], &loading, &[], &HashMap::new(), true, &first);
+        assert_eq!(p[1].3, Limits { eco: true, ..Limits::default() });
+        assert_eq!(p[2].3, Limits::default(), "in front: free");
+        let before = plan(&clients, &v, Some(30), cpu(4), &[], &loading, &[], &HashMap::new(), true, &MainFirst::default());
+        assert_eq!(before[1].3, Limits::default(), "free while it loads without a main");
     }
 
     #[test]

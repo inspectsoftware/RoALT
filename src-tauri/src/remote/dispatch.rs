@@ -70,6 +70,7 @@ pub fn build_snapshot(app: &AppHandle, pc_name: &str, role: RemoteRole) -> Vec<R
         bulk_progress,
         shutdown_at,
         crashes,
+        tuner: s.tuner.brief(),
     };
     more.after(|batch| RemoteEvent::Snapshot { batch, data })
 }
@@ -93,7 +94,8 @@ pub fn metrics_events(app: &AppHandle) -> Vec<RemoteEvent> {
     let metrics = metrics_first_page(app, &mut more);
     let (system_usage, windows_locked, vault_locked) = (s.metrics.system(), crate::session::locked(), s.vault.is_locked());
     let shutdown_at = *s.shutdown.lock().unwrap_or_else(|e| e.into_inner());
-    more.after(|batch| RemoteEvent::MetricsUpdated { batch, metrics, system_usage, windows_locked, vault_locked, shutdown_at })
+    let tuner = s.tuner.brief();
+    more.after(|batch| RemoteEvent::MetricsUpdated { batch, metrics, system_usage, windows_locked, vault_locked, shutdown_at, tuner })
 }
 
 pub fn bulk_events(progress: &BulkProgress) -> Vec<RemoteEvent> {

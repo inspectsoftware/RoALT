@@ -20,6 +20,7 @@ export type { RemoteRole } from "../../../src/bindings/RemoteRole";
 export type { RemoteSnapshot } from "../../../src/bindings/RemoteSnapshot";
 export type { RemoteTarget } from "../../../src/bindings/RemoteTarget";
 export type { SystemUsage } from "../../../src/bindings/SystemUsage";
+export type { TunerPhase } from "../../../src/bindings/TunerPhase";
 
 export type PcConnStatus = "connecting" | "online" | "offline" | "tooMany" | "tooManyTabs" | "paused" | "deviceBusy";
 

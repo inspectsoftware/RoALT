@@ -903,6 +903,8 @@ RoALT is an independent project, not affiliated with or endorsed by Roblox Corpo
 with accounts you own. I, inspectsoftware/iso, the creator of RoALT, am not responsible for any harm caused by the use of this software. Roblox doesn't officially support running several clients at once and may
 change how its client behaves at any time.
 
+Attribution required: If your project uses RoALT, whether it's built on top of it or includes any of its code, you must credit RoALT clearly, for example in your README, credits page, or documentation.
+
 <div align="center">
 <br>
 <sub>Made for people with too many alts. &nbsp;·&nbsp; <a href="https://discord.gg/roaltdev">Discord</a> &nbsp;·&nbsp; <a href="https://github.com/inspectsoftware/RoALT/releases/latest">Download</a> &nbsp;·&nbsp; <a href="https://buymeacoffee.com/roaltdev">Buy me a coffee</a></sub>

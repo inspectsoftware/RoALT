@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-demo/
 dist-installer/
+dist-app/
 src-tauri/target/
 server/remote-relay/target/
 src-tauri/gen/

@@ -46,8 +46,9 @@ Your cookies stay encrypted on your PC and never leave it.
 | [Install](#-install) | [Build from source](#-build-from-source) |
 | [Quick start](#-quick-start) | [Project layout](#-project-layout) |
 | [Safety and privacy](#-safety-and-privacy) | [Testing](#-testing) |
-| [FAQ](#-faq) | [Contributing](#-contributing) |
-| [Community](#-community) | [Cut a release](#-cut-a-release) |
+| [Code signing policy](#-code-signing-policy) | [Contributing](#-contributing) |
+| [FAQ](#-faq) | [Cut a release](#-cut-a-release) |
+| [Community](#-community) | |
 
 <br>
 
@@ -625,6 +626,20 @@ too slow for fast games. **Roblox's rules ban bots**: accounts an agent plays on
 
 <br>
 
+## 🔏 Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Signing is being set up: releases up to now don't carry this signature. Once they do, Windows names
+**SignPath Foundation** as the publisher of RoALT's installer and `RoALT.exe`. Only files that GitHub Actions
+builds from this repository are signed, and each release is approved by hand.
+
+- **Committers and reviewers:** [inspectsoftware](https://github.com/inspectsoftware)
+- **Approvers:** [inspectsoftware](https://github.com/inspectsoftware)
+- **Privacy policy:** [Safety and privacy](#-safety-and-privacy) lists every server RoALT talks to, what it sends and how to turn it off.
+
+<br>
+
 ## ❓ FAQ
 
 <details>
@@ -924,6 +939,10 @@ For a minor or major version:
 1. Set the same version in `src-tauri/tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`,
    then run `cargo update -p roalt --offline` in `src-tauri` so `Cargo.lock` matches (CI builds `--locked`).
 2. Commit all four files and push to `main`. That push publishes it.
+
+With the repository variable `SIGNPATH_POLICY` set to `release-signing`, a release waits for two approvals in SignPath,
+first `RoALT.exe` and then the installer, each for up to 90 minutes. Running the workflow by hand with **test_signing** tries
+SignPath's test certificate and makes no release.
 
 To roll back, push a revert commit. A run of a commit older than the latest release is refused.
 

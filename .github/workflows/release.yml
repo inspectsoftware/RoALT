@@ -18,6 +18,11 @@ on:
       - .github/workflows/sober.yml
       - .github/workflows/winget.yml
   workflow_dispatch:
+    inputs:
+      test_signing:
+        description: Only try SignPath's test certificate, without making a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,15 +36,18 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
       prev: ${{ steps.v.outputs.prev }}
-      signed: ${{ env.HAS_SIGNPATH }}
+      signed: ${{ env.SIGNING_POLICY == 'release-signing' }}
       exe_sha: ${{ steps.exehash.outputs.sha }}
     env:
-      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      SIGNING_POLICY: ${{ inputs.test_signing && 'test-signing' || vars.SIGNPATH_POLICY }}
     steps:
       - uses: actions/checkout@v7
       - id: v
@@ -90,12 +98,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Inno Setup 6.6+
         run: choco upgrade innosetup --no-progress -y
-      - run: powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
-      - id: exehash
-        if: env.HAS_SIGNPATH != 'true'
-        run: |
-          $t = (cargo metadata --format-version 1 --no-deps --manifest-path src-tauri\Cargo.toml | ConvertFrom-Json).target_directory
-          "sha=$((Get-FileHash "$t\release\roalt.exe" -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+      - run: powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -OnlyExe
       - run: cargo test --locked
         working-directory: src-tauri
       - run: npm run test:sounds && npm run test:news && npm run test:liquid && npm run test:look
@@ -105,28 +108,72 @@ jobs:
         shell: bash
       - run: cargo test --locked
         working-directory: server/remote-relay
+      - id: app-version
+        if: env.SIGNING_POLICY != ''
+        run: |
+          "text=$((Get-Item 'dist-app\RoALT.exe').VersionInfo.ProductVersion)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
-        id: unsigned
-        if: env.HAS_SIGNPATH == 'true'
+        id: unsigned-app
+        if: env.SIGNING_POLICY != ''
         with:
-          name: unsigned
-          path: dist-installer/RoALT-Setup-${{ steps.v.outputs.version }}.exe
+          name: unsigned-app
+          path: dist-app/RoALT.exe
+          retention-days: 1
           if-no-files-found: error
-      - uses: signpath/github-action-submit-signing-request@v2
-        if: env.HAS_SIGNPATH == 'true'
+      - name: Sign the app
+        uses: signpath/github-action-submit-signing-request@v3
+        if: env.SIGNING_POLICY != ''
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          api-token: ${{ secrets.SIGNPATH_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: RoALT
-          signing-policy-slug: release-signing
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
           artifact-configuration-slug: github-ci
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.app-version.outputs.text) }}
           wait-for-completion: true
-          output-artifact-directory: dist-signed
+          wait-for-completion-timeout-in-seconds: 5400
+          output-artifact-directory: signed-app
+      - name: Use the signed app
+        if: env.SIGNING_POLICY != ''
+        run: scripts\use-signed.ps1 -Signed 'signed-app\RoALT.exe' -Destination 'dist-app\RoALT.exe' -Policy $env:SIGNING_POLICY
+      - id: exehash
+        run: |
+          "sha=$((Get-FileHash dist-app\RoALT.exe -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+      - run: powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 -FromExe dist-app\RoALT.exe
+      - id: installer-version
+        if: env.SIGNING_POLICY != ''
+        run: |
+          "text=$((Get-Item 'dist-installer\RoALT-Setup-${{ steps.v.outputs.version }}.exe').VersionInfo.ProductVersion)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        id: unsigned-installer
+        if: env.SIGNING_POLICY != ''
+        with:
+          name: unsigned-installer
+          path: dist-installer/RoALT-Setup-${{ steps.v.outputs.version }}.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Sign the installer
+        uses: signpath/github-action-submit-signing-request@v3
+        if: env.SIGNING_POLICY != ''
+        with:
+          api-token: ${{ secrets.SIGNPATH_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: RoALT
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: github-ci
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.installer-version.outputs.text) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 5400
+          output-artifact-directory: signed-installer
       - name: Use the signed installer
-        if: env.HAS_SIGNPATH == 'true'
-        run: Copy-Item "dist-signed\RoALT-Setup-${{ steps.v.outputs.version }}.exe" dist-installer\ -Force
+        if: env.SIGNING_POLICY != ''
+        run: scripts\use-signed.ps1 -Signed 'signed-installer\RoALT-Setup-${{ steps.v.outputs.version }}.exe' -Destination 'dist-installer\RoALT-Setup-${{ steps.v.outputs.version }}.exe' -Policy $env:SIGNING_POLICY
       - name: Sign the installer for the self-updater
+        if: ${{ !inputs.test_signing }}
         env:
           ROALT_UPDATE_KEY: ${{ secrets.ROALT_UPDATE_KEY }}
           VERSION: ${{ steps.v.outputs.version }}
@@ -159,13 +206,14 @@ jobs:
 
   packages:
     needs: windows
+    if: ${{ !inputs.test_signing }}
     uses: ./.github/workflows/bundles.yml
     with:
       version: ${{ needs.windows.outputs.version }}
 
   release:
     needs: [windows, packages]
-    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.windows.result == 'success' && !inputs.test_signing }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -223,7 +271,7 @@ jobs:
           cat SHA256SUMS.txt
           test -s "RoALT-Setup-$VERSION.exe.sig" || { echo "::error::RoALT-Setup-$VERSION.exe.sig is missing"; exit 1; }
           signing="No Authenticode signature yet: SmartScreen warns."
-          if [ "$SIGNED" = true ]; then signing="Code signed."; fi
+          if [ "$SIGNED" = true ]; then signing="Code signed, with the certificate of SignPath Foundation."; fi
           if [ "$GITHUB_EVENT_NAME" = push ]; then draft=false; else draft=true; fi
           changes=""
           if [ -n "$PREV" ]; then
@@ -248,6 +296,8 @@ jobs:
           ~~~
           $(cat SHA256SUMS.txt)
           ~~~
+
+          [Code signing policy](https://github.com/$GH_REPO#-code-signing-policy)
           EOF
           } > ../notes.md
           if tag_sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha 2>/dev/null) && [ "$tag_sha" != "$GITHUB_SHA" ]; then

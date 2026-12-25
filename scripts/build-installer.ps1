@@ -132,6 +132,7 @@ foreach ($try in 1..2) {
 if ($LASTEXITCODE -ne 0) { Stop-Build "ISCC failed (exit $LASTEXITCODE)" 'fix the error ISCC names above, then run this again' }
 
 $setup = Get-Item "$root\dist-installer\RoALT-Setup-$version.exe"
+Invoke-Native node @("$root\scripts\trim-version-info.mjs", $setup.FullName) 'fix the error above, then run this again'
 if ($Qa) {
     $env:ROALT_QA_KEY = Read-QaKey $QaKeyPath
     try {

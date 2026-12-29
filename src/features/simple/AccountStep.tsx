@@ -8,6 +8,8 @@ import { Icon } from "../../ui/Icon";
 import { toastError } from "../../ui/Toast";
 import { accountName, Avatar } from "../accounts/shared";
 import { signInAgain } from "../accounts/SignInAgainDialog";
+import type { MenuAt } from "../accounts/AccountMenu";
+import { openAccountMenu, usePlayAccountMenu } from "../launch/usePlayAccountMenu";
 import type { Play } from "./play";
 import { launchable, type Launchable } from "./rules";
 
@@ -18,7 +20,17 @@ const WHY: Record<Exclude<Launchable, "ok">, () => string> = {
   check: () => t("accounts.menu.validate"),
 };
 
-function Tile({ p, account: a, onGear }: { p: Play; account: AccountSummary; onGear: () => void }) {
+function Tile({
+  p,
+  account: a,
+  onGear,
+  onMenu,
+}: {
+  p: Play;
+  account: AccountSummary;
+  onGear: () => void;
+  onMenu: (at: MenuAt) => void;
+}) {
   const qc = useQueryClient();
   const [checking, setChecking] = useState(false);
   const state = launchable(a, p.live);
@@ -30,7 +42,9 @@ function Tile({ p, account: a, onGear }: { p: Play; account: AccountSummary; onG
       .then((list) => setAccounts(qc, () => list), toastError)
       .finally(() => setChecking(false));
   };
+  const unavailable = state === "playing" || state === "banned" || checking;
   const press = () => {
+    if (unavailable) return;
     if (state === "signIn") signInAgain([a.id]);
     else if (state === "check") check();
     else p.toggle(a.id);
@@ -41,7 +55,9 @@ function Tile({ p, account: a, onGear }: { p: Play; account: AccountSummary; onG
         type="button"
         className="simple-tile-main"
         aria-pressed={state === "ok" ? on : undefined}
-        disabled={state === "playing" || state === "banned" || checking}
+        aria-disabled={unavailable || undefined}
+        aria-haspopup="menu"
+        onContextMenu={(e) => openAccountMenu(e, a.id, onMenu)}
         onClick={press}
       >
         <Avatar account={a} size={56} />
@@ -67,6 +83,16 @@ function Tile({ p, account: a, onGear }: { p: Play; account: AccountSummary; onG
 
 export function AccountStep({ p, onGear, onAdd }: { p: Play; onGear: (id: number) => void; onAdd: () => void }) {
   const loaded = useInstances().isSuccess;
+  const { setAt, menu } = usePlayAccountMenu(
+    p.accounts,
+    p.picked,
+    p.setPicked,
+    (ids) => {
+      p.setPicked(ids);
+      p.setAt(1);
+    },
+    p.usable,
+  );
   return (
     <>
       <div className="simple-head">
@@ -79,7 +105,7 @@ export function AccountStep({ p, onGear, onAdd }: { p: Play; onGear: (id: number
       </div>
       <ul className="simple-tiles" aria-busy={!loaded || undefined}>
         {p.accounts.map((a) => (
-          <Tile key={a.id} p={p} account={a} onGear={() => onGear(a.id)} />
+          <Tile key={a.id} p={p} account={a} onMenu={setAt} onGear={() => onGear(a.id)} />
         ))}
         <li className="flex">
           <button type="button" className="simple-add" onClick={onAdd}>
@@ -88,6 +114,7 @@ export function AccountStep({ p, onGear, onAdd }: { p: Play; onGear: (id: number
           </button>
         </li>
       </ul>
+      {menu}
     </>
   );
 }

@@ -7,7 +7,7 @@ import { checkedToast } from "../shared";
 
 let validatedThisSession = false;
 
-export function useValidateAccounts(accounts: AccountSummary[]) {
+export function useValidateAccounts(accounts: AccountSummary[], { checkOnMount = true } = {}) {
   const qc = useQueryClient();
   const validate = useMutation({
     mutationFn: async (ids?: number[]) => ({ started: Date.now(), list: await api.accountsValidate(ids) }),
@@ -17,7 +17,7 @@ export function useValidateAccounts(accounts: AccountSummary[]) {
     },
   });
   useEffect(() => {
-    if (validatedThisSession || !accounts.length) return;
+    if (!checkOnMount || validatedThisSession || !accounts.length) return;
     validatedThisSession = true;
     const fresh = accounts.every((a) => a.statusCheckedAt !== null && Date.now() - a.statusCheckedAt < 10 * 60_000);
     if (!fresh) validate.mutate(undefined);

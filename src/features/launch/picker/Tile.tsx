@@ -2,6 +2,8 @@ import { memo, type CSSProperties } from "react";
 import type { AccountSummary } from "../../../api";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/Icon";
+import type { MenuAt } from "../../accounts/AccountMenu";
+import { openAccountMenu } from "../usePlayAccountMenu";
 import { accountName, Avatar, MainBadge, Status } from "../../accounts/shared";
 
 export const Tile = memo(function Tile({
@@ -12,7 +14,7 @@ export const Tile = memo(function Tile({
   focusable,
   presence,
   i,
-  flip,
+  onMenu,
   onToggle,
   onFocusId,
 }: {
@@ -23,7 +25,7 @@ export const Tile = memo(function Tile({
   focusable: boolean;
   presence: Parameters<typeof Status>[0]["presence"];
   i: number;
-  flip: boolean;
+  onMenu: (at: MenuAt) => void;
   onToggle: (id: number, range: boolean) => void;
   onFocusId: (id: number) => void;
 }) {
@@ -32,13 +34,14 @@ export const Tile = memo(function Tile({
       type="button"
       data-tile
       data-id={a.id}
-      data-flip={flip || undefined}
       className="btn pick launch-tile"
       aria-pressed={on}
       aria-disabled={!can || undefined}
       tabIndex={focusable ? 0 : -1}
       style={{ "--i": Math.min(i, 12) } as CSSProperties}
       onFocus={() => onFocusId(a.id)}
+      aria-haspopup="menu"
+      onContextMenu={(e) => openAccountMenu(e, a.id, onMenu)}
       onClick={(e) => e.detail < 2 && onToggle(a.id, e.shiftKey)}
     >
       <span aria-hidden="true" className="tick">

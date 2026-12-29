@@ -111,6 +111,7 @@ export function usePlay(
     usable,
     chosen,
     picked,
+    setPicked,
     asker,
     toggle,
     allOn,

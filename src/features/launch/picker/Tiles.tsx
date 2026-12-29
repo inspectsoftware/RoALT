@@ -5,11 +5,11 @@ import { isRtl, t } from "../../../i18n";
 import { Chip } from "../../../ui/Bits";
 import { Button } from "../../../ui/Button";
 import { whenIdle } from "../../../ui/idle";
-import { Collapse, riseIn, STAGGER, useFlip, useFreshItems } from "../../../ui/motion";
+import { Collapse, riseIn, useFreshItems } from "../../../ui/motion";
 import { matches, type Picks } from "./picks";
 import { Search } from "./Search";
 import { Tile } from "./Tile";
-import { useLive } from "./useLive";
+import { usePlayAccountMenu } from "../usePlayAccountMenu";
 
 const PAGE = 120;
 
@@ -26,7 +26,7 @@ export function Tiles({
 }: Picks & { onAdd: () => void; onAccounts: () => void; className?: string }) {
   const groups = useGroups().data ?? [];
   const protect = useSettings().data?.protectMain !== false;
-  const live = useLive();
+  const { live, setAt, menu } = usePlayAccountMenu(accounts, picked, onPicked);
   const [q, setQ] = useState("");
   const [group, setGroup] = useState<number | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -143,8 +143,6 @@ export function Tiles({
     const timer = setTimeout(() => setCascading(false), 600);
     return () => clearTimeout(timer);
   }, [cascading]);
-  const few = shown.length <= STAGGER.listLimit;
-  useFlip(grid);
   useLayoutEffect(() => {
     if (!filling) return;
     const end = more.current?.getBoundingClientRect().top;
@@ -238,7 +236,7 @@ export function Tiles({
               focusable={a.id === focusable}
               presence={presence?.get(a.id)}
               i={i}
-              flip={few}
+              onMenu={setAt}
               onToggle={onToggle}
               onFocusId={onFocusId}
             />
@@ -246,6 +244,7 @@ export function Tiles({
           {visible.length < shown.length && <div ref={more} aria-hidden="true" className="col-span-full h-px" />}
         </div>
       )}
+      {menu}
     </div>
   );
 }

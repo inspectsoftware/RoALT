@@ -1733,6 +1733,8 @@
   "accounts.detail.muteDiscordShort": "Sin alertas sobre sus clientes",
   "settings.protectMain": "Excluir MAIN de seleccionar todo",
   "settings.protectMainHint": "Seleccionar todo (Ctrl+A, la casilla del encabezado, Seleccionar todo en Iniciar) omite tu cuenta MAIN. Puedes marcarla a mano.",
+  "settings.borderlessWindows": "Ventanas de Roblox sin bordes",
+  "settings.borderlessWindowsHint": "Oculta la barra de título y los bordes de las ventanas actuales y nuevas de Roblox. Desactiva la opción para volver a moverlas o cambiar su tamaño.",
   "settings.windowTitles": "Nombrar las ventanas de Roblox",
   "settings.windowTitlesHint": "El título de la ventana de cada cliente muestra su cuenta, para distinguirlas en la barra de tareas y en Alt+Tab.",
   "settings.windowTitlesMore": "El título pasa a ser \"Alt 3 · Blox Fruits - Roblox\". Alias usa el alias o, si no hay, el nombre visible. Desactivado devuelve los títulos originales. Las fuentes de Captura de ventana de OBS que buscan la ventana por su título pueden saltar a otra ventana de Roblox: vuelve a elegir la ventana en OBS después de activarlo.",

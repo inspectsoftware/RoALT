@@ -1733,6 +1733,8 @@
   "accounts.detail.muteDiscordShort": "Keine Benachrichtigungen zu seinen Clients",
   "settings.protectMain": "MAIN nicht mit auswählen",
   "settings.protectMainHint": "„Alle auswählen“ (Strg+A, Kopfzeilen-Kästchen, Alle auswählen beim Starten) überspringt dein MAIN-Konto. Von Hand ankreuzen geht weiterhin.",
+  "settings.borderlessWindows": "Rahmenlose Roblox-Fenster",
+  "settings.borderlessWindowsHint": "Blendet Titelleiste und Rahmen aktueller und neuer Roblox-Fenster aus. Zum Verschieben oder Ändern der Größe wieder ausschalten.",
   "settings.windowTitles": "Roblox-Fenster benennen",
   "settings.windowTitlesHint": "Der Fenstertitel jedes Clients zeigt sein Konto, damit Taskleiste und Alt+Tab sie unterscheiden.",
   "settings.windowTitlesMore": "Der Titel wird zu „Alt 3 · Blox Fruits - Roblox“. Alias nimmt den Alias, sonst den Anzeigenamen. Aus stellt die ursprünglichen Titel wieder her. OBS-Fensteraufnahmen, die ein Fenster am Titel finden, können zu einem anderen Roblox-Fenster springen: Wähle das Fenster in OBS nach dem Einschalten neu.",

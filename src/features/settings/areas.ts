@@ -67,7 +67,7 @@ export const AREAS: readonly AreaDef[] = [
     groups: [
       {
         label: "settings.group.starting",
-        ids: ["multi", "protectLogin", "launchDelay", "launchArgs", "protectMain", "windowTitles"],
+        ids: ["multi", "protectLogin", "launchDelay", "launchArgs", "protectMain", "windowTitles", "borderlessWindows"],
       },
       {
         label: "settings.group.recovery",

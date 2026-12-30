@@ -123,6 +123,8 @@ pub(crate) fn exit_cleanup(app: &AppHandle) {
     instances::tuner::lease_release();
     instances::remote_input::release_now(Duration::from_millis(500));
     let Some(s) = app.try_state::<App>() else { return };
+    #[cfg(windows)]
+    instances::window::restore_frames(s.tracker.clients().into_iter().map(|(_, pid, _, _)| pid));
     s.tracker.persist(&s.db, true);
     let now = commands::now_ms();
     let own_shutdown = *s.shutdown.lock().unwrap_or_else(|e| e.into_inner());

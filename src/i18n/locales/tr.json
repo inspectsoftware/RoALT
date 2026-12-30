@@ -1733,6 +1733,8 @@
   "accounts.detail.muteDiscordShort": "İstemcileriyle ilgili uyarı gelmez",
   "settings.protectMain": "MAIN'i tümünü seçe katma",
   "settings.protectMainHint": "Tümünü seç (Ctrl+A, başlık kutusu, Başlat'taki Tümünü seç) MAIN hesabını atlar. Elle işaretleyebilirsin.",
+  "settings.borderlessWindows": "Kenarlıksız Roblox pencereleri",
+  "settings.borderlessWindowsHint": "Mevcut ve yeni Roblox pencerelerinin başlık çubuğunu ve kenarlıklarını gizler. Pencereleri tekrar taşımak veya boyutlandırmak için kapatın.",
   "settings.windowTitles": "Roblox pencerelerini adlandır",
   "settings.windowTitlesHint": "Her istemcinin pencere başlığı hesabını gösterir, böylece görev çubuğu ve Alt+Tab onları ayırır.",
   "settings.windowTitlesMore": "Başlık \"Alt 3 · Blox Fruits - Roblox\" olur. Takma ad, takma adı yoksa görünen adı kullanır. Kapalı, özgün başlıkları geri getirir. Pencereyi başlığına göre bulan OBS Pencere Yakalama kaynakları başka bir Roblox penceresine geçebilir: bunu açtıktan sonra OBS'de pencereyi yeniden seç.",

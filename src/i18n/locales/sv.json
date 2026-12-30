@@ -1733,6 +1733,8 @@
   "accounts.detail.muteDiscordShort": "Inga aviseringar om dess klienter",
   "settings.protectMain": "Håll MAIN utanför Markera alla",
   "settings.protectMainHint": "Markera alla (Ctrl+A, rutan i rubriken, Markera alla i Starta) hoppar över ditt MAIN-konto. Du kan fortfarande bocka i det för hand.",
+  "settings.borderlessWindows": "Roblox-fönster utan ram",
+  "settings.borderlessWindowsHint": "Dölj namnlisten och kanterna på befintliga och nya Roblox-fönster. Stäng av för att kunna flytta och ändra storlek på dem igen.",
   "settings.windowTitles": "Namnge Roblox-fönster",
   "settings.windowTitlesHint": "Varje klients fönstertitel visar dess konto, så att aktivitetsfältet och Alt+Tab skiljer dem åt.",
   "settings.windowTitlesMore": "Titeln blir \"Alt 3 · Blox Fruits - Roblox\". Alias använder aliaset, annars visningsnamnet. Av återställer de ursprungliga titlarna. OBS-källor för fönsterinspelning som hittar fönstret via titeln kan hoppa till ett annat Roblox-fönster: välj fönstret igen i OBS efter att du slagit på detta.",

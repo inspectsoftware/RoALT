@@ -22,6 +22,55 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[cfg(windows)]
 #[test]
+fn borderless_windows_restore_the_original_frame_without_moving() {
+    use super::sizing::WindowFrames;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_THICKFRAME};
+    use windows::core::w;
+
+    unsafe {
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            w!("test"),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            50,
+            640,
+            480,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let frames = WindowFrames::default();
+        let original = style_of(hwnd);
+        let mut before = RECT::default();
+        GetWindowRect(hwnd, &mut before).unwrap();
+        let framed = frame(hwnd).unwrap();
+        assert!(framed.1 > 0);
+        frames.sync(hwnd, true);
+        frames.sync(hwnd, true);
+        assert_eq!(frame(hwnd), Some((0, 0)));
+        frames.sync(hwnd, false);
+        assert_eq!(style_of(hwnd), original);
+        assert_eq!(frame(hwnd), Some(framed));
+        let mut after = RECT::default();
+        GetWindowRect(hwnd, &mut after).unwrap();
+        assert_eq!(before, after);
+        let fixed = original & !(WS_THICKFRAME.0 as isize);
+        set_style(hwnd, fixed);
+        frames.sync(hwnd, true);
+        frames.restore([hwnd]);
+        assert_eq!(style_of(hwnd), fixed);
+        frames.sync(hwnd, true);
+        assert_eq!(style_of(hwnd), fixed, "a late sweep must not undo exit cleanup");
+        DestroyWindow(hwnd).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_new_window_moves_into_the_area_and_keeps_its_size_or_fullscreen() {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
@@ -261,18 +310,18 @@ fn a_parked_window_comes_back_the_same_size() {
 #[test]
 fn the_sweep_keeps_a_tiny_size_of_its_own_and_forgets_the_rest() {
     set_tiny(4_000_001, Some((100, 80)));
-    sweep(&[(4_000_001, Some((320, 240))), (4_000_002, Some((320, 240))), (4_000_003, None)]);
+    sweep(&[(4_000_001, Some((320, 240))), (4_000_002, Some((320, 240))), (4_000_003, None)], false);
     let of = |pid| tiny().iter().find(|e| e.pid == pid).map(|e| e.size);
     assert_eq!(of(4_000_001), Some((100, 80)), "the size it was made tiny at");
     assert_eq!(of(4_000_002), Some((320, 240)), "from before RoALT restarted");
     tiny().iter_mut().find(|e| e.pid == 4_000_001).unwrap().size = (500, 400);
-    sweep(&[(4_000_001, Some((320, 240))), (4_000_002, Some((320, 240)))]);
+    sweep(&[(4_000_001, Some((320, 240))), (4_000_002, Some((320, 240)))], false);
     assert_eq!(of(4_000_001), Some((500, 400)), "a size the user dragged it to stays too");
     assert_eq!(of(4_000_003), None);
-    sweep(&[(4_000_001, None)]);
+    sweep(&[(4_000_001, None)], false);
     assert_eq!(of(4_000_001), Some((500, 400)), "just set: kept for the tracker to catch up");
     TINY_TRIED.lock().unwrap().remove(&4_000_001);
-    sweep(&[(4_000_001, None)]);
+    sweep(&[(4_000_001, None)], false);
     assert_eq!(of(4_000_001), None, "back to normal");
     assert_eq!(of(4_000_002), None, "gone");
 }

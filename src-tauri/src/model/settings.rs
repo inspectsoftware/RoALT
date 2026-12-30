@@ -140,6 +140,7 @@ pub struct Settings {
     pub mute_on_launch: bool,
     pub window_layout: WindowLayout,
     pub window_titles: WindowTitles,
+    pub borderless_windows: bool,
     pub streamer_mode: bool,
     pub launch_monitor: String,
     pub keep_spots: bool,
@@ -253,6 +254,7 @@ impl Default for Settings {
             mute_on_launch: false,
             window_layout: WindowLayout::Off,
             window_titles: WindowTitles::Off,
+            borderless_windows: false,
             streamer_mode: false,
             launch_monitor: String::new(),
             keep_spots: false,
@@ -389,6 +391,8 @@ pub struct SettingsPatch {
     pub window_layout: Option<WindowLayout>,
     #[ts(optional)]
     pub window_titles: Option<WindowTitles>,
+    #[ts(optional)]
+    pub borderless_windows: Option<bool>,
     #[ts(optional)]
     pub streamer_mode: Option<bool>,
     #[ts(optional)]

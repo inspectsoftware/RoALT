@@ -1673,6 +1673,8 @@
   "accounts.detail.muteDiscordShort": "ไม่แจ้งเตือนเกี่ยวกับไคลเอนต์ของบัญชีนี้",
   "settings.protectMain": "ไม่รวม MAIN เมื่อเลือกทั้งหมด",
   "settings.protectMainHint": "เลือกทั้งหมด (Ctrl+A, ช่องที่หัวตาราง, เลือกทั้งหมดในหน้าเปิดเกม) จะข้ามบัญชี MAIN แต่ยังติ๊กเองได้",
+  "settings.borderlessWindows": "หน้าต่าง Roblox ไร้ขอบ",
+  "settings.borderlessWindowsHint": "ซ่อนแถบชื่อและขอบของหน้าต่าง Roblox ทั้งที่เปิดอยู่และที่เปิดใหม่ ปิดตัวเลือกนี้เพื่อย้ายหรือปรับขนาดหน้าต่างอีกครั้ง",
   "settings.windowTitles": "ตั้งชื่อหน้าต่าง Roblox",
   "settings.windowTitlesHint": "ชื่อหน้าต่างของแต่ละไคลเอนต์จะแสดงบัญชีของมัน เพื่อให้แยกได้ในทาสก์บาร์และ Alt+Tab",
   "settings.windowTitlesMore": "ชื่อจะเป็น \"Alt 3 · Blox Fruits - Roblox\" ชื่อแทนใช้ชื่อแทน หรือชื่อที่แสดงถ้าไม่มี ปิดจะคืนชื่อเดิม แหล่ง Window Capture ของ OBS ที่หาหน้าต่างจากชื่ออาจสลับไปจับหน้าต่าง Roblox อื่น: เลือกหน้าต่างใหม่ใน OBS หลังเปิดตัวเลือกนี้",

@@ -1733,6 +1733,8 @@
   "accounts.detail.muteDiscordShort": "Walang alert tungkol sa mga client nito",
   "settings.protectMain": "Huwag isama ang MAIN sa select all",
   "settings.protectMainHint": "Nilalaktawan ng select all (Ctrl+A, ang kahon sa header, Select all sa Launch) ang MAIN account mo. Puwede mo pa rin itong i-tick nang mano-mano.",
+  "settings.borderlessWindows": "Mga Roblox window na walang border",
+  "settings.borderlessWindowsHint": "Itago ang title bar at mga gilid ng kasalukuyan at bagong Roblox window. I-off para mailipat o mabago ulit ang laki ng mga ito.",
   "settings.windowTitles": "Pangalanan ang mga window ng Roblox",
   "settings.windowTitlesHint": "Ipinapakita ng title ng window ng bawat client ang account nito, kaya nakikilala sila sa taskbar at Alt+Tab.",
   "settings.windowTitlesMore": "Magiging \"Alt 3 · Blox Fruits - Roblox\" ang title. Ginagamit ng Alias ang alias, o ang display name kung wala. Ibinabalik ng Off ang orihinal na mga title. Ang mga OBS Window Capture source na naghahanap ng window ayon sa title ay maaaring lumipat sa ibang Roblox window: piliin muli ang window sa OBS pagkatapos itong i-on.",

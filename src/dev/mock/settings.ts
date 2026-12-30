@@ -112,6 +112,7 @@ export let settings: Settings = {
   muteOnLaunch: false,
   windowLayout: "off",
   windowTitles: "off",
+  borderlessWindows: false,
   streamerMode: false,
   launchMonitor: "",
   keepSpots: false,

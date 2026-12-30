@@ -1673,6 +1673,8 @@
   "accounts.detail.muteDiscordShort": "不发送其客户端的提醒",
   "settings.protectMain": "全选时不包含 MAIN",
   "settings.protectMainHint": "全选（Ctrl+A、表头复选框、启动页的全选）会跳过你的 MAIN 账号。仍可手动勾选。",
+  "settings.borderlessWindows": "无边框 Roblox 窗口",
+  "settings.borderlessWindowsHint": "隐藏当前和新打开的 Roblox 窗口的标题栏及边框。关闭此选项即可再次拖动窗口或调整大小。",
   "settings.windowTitles": "为 Roblox 窗口命名",
   "settings.windowTitlesHint": "每个客户端的窗口标题显示它的账号，方便在任务栏和 Alt+Tab 中区分。",
   "settings.windowTitlesMore": "标题会变成“Alt 3 · Blox Fruits - Roblox”。别名优先用别名，没有则用显示名。关闭会恢复原来的标题。按标题查找窗口的 OBS 窗口捕获源可能会跳到另一个 Roblox 窗口：开启后请在 OBS 中重新选择窗口。",

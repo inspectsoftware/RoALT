@@ -1673,6 +1673,8 @@
   "accounts.detail.muteDiscordShort": "Không thông báo về client của tài khoản này",
   "settings.protectMain": "Không chọn MAIN khi chọn tất cả",
   "settings.protectMainHint": "Chọn tất cả (Ctrl+A, ô ở tiêu đề, Chọn tất cả ở Khởi chạy) bỏ qua tài khoản MAIN. Bạn vẫn có thể tự tích chọn.",
+  "settings.borderlessWindows": "Cửa sổ Roblox không viền",
+  "settings.borderlessWindowsHint": "Ẩn thanh tiêu đề và viền của các cửa sổ Roblox hiện tại và mới. Tắt để có thể kéo hoặc đổi kích thước cửa sổ trở lại.",
   "settings.windowTitles": "Đặt tên cửa sổ Roblox",
   "settings.windowTitlesHint": "Tiêu đề cửa sổ của mỗi client hiện tài khoản của nó, để thanh tác vụ và Alt+Tab phân biệt được.",
   "settings.windowTitlesMore": "Tiêu đề thành \"Alt 3 · Blox Fruits - Roblox\". Biệt danh dùng biệt danh, nếu không có thì dùng tên hiển thị. Tắt sẽ trả lại tiêu đề gốc. Nguồn Window Capture của OBS tìm cửa sổ theo tiêu đề có thể nhảy sang cửa sổ Roblox khác: chọn lại cửa sổ trong OBS sau khi bật.",

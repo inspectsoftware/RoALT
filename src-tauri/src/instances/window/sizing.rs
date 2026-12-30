@@ -31,6 +31,70 @@ pub fn set_style(hwnd: HWND, style: isize) {
     unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style) };
 }
 
+// Serialize shutdown with the tracker so a queued sweep cannot hide the frames again.
+#[derive(Default)]
+pub(super) struct WindowFrames {
+    exiting: Mutex<bool>,
+}
+
+pub(super) static FRAMES: WindowFrames = WindowFrames { exiting: Mutex::new(false) };
+
+impl WindowFrames {
+    pub(super) fn sync(&self, hwnd: HWND, enabled: bool) {
+        let exiting = self.exiting.lock().unwrap_or_else(|e| e.into_inner());
+        if !*exiting {
+            sync_frame(hwnd, enabled);
+        }
+    }
+
+    pub(super) fn restore(&self, windows: impl IntoIterator<Item = HWND>) {
+        *self.exiting.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        for hwnd in windows {
+            sync_frame(hwnd, false);
+        }
+    }
+}
+
+pub fn restore_frames(pids: impl Iterator<Item = u32>) {
+    FRAMES.restore(pids.filter_map(|pid| process::main_window(pid).map(|(hwnd, _)| hwnd)));
+}
+
+fn sync_frame(hwnd: HWND, enabled: bool) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW, SWP_ASYNCWINDOWPOS, SetPropW};
+    use windows::core::w;
+
+    // Keep only the bits we removed, tied to the window's lifetime even across RoALT restarts.
+    let key = w!("RoALT.Frame");
+    let mask = (WS_CAPTION | WS_THICKFRAME).0;
+    let saved = unsafe { GetPropW(hwnd, key) }.0 as u32 & mask;
+    if !enabled && saved == 0 {
+        return;
+    }
+    let style = style_of(hwnd) as u32;
+    if style == 0 || style & WS_POPUP.0 != 0 {
+        return;
+    }
+    let next = if enabled { style & !mask } else { style | saved };
+    if next != style {
+        if enabled && saved == 0 {
+            let bits = HANDLE((style & mask) as usize as *mut _);
+            if unsafe { SetPropW(hwnd, key, Some(bits)) }.is_err() {
+                return;
+            }
+        }
+        set_style(hwnd, next as isize);
+        if style_of(hwnd) as u32 & mask != next & mask {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
+        let _ = unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) };
+    }
+    if !enabled {
+        let _ = unsafe { RemovePropW(hwnd, key) };
+    }
+}
+
 pub fn free_resize(hwnd: HWND, (x, y, w, h): (i32, i32, i32, i32), keep_place: bool) {
     crate::instances::resize::mark_small(hwnd);
     let id = hwnd.0 as isize;

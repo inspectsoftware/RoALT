@@ -21,7 +21,15 @@ const LISTED: readonly Goal[] = [
     title: "settings.goal.many",
     say: "settings.goal.manySay",
     start: ["multi", "launchDelay"],
-    tune: ["protectLogin", "protectMain", "launchArgs", "windowLayout", "rememberPlaces", "windowTitles"],
+    tune: [
+      "protectLogin",
+      "protectMain",
+      "launchArgs",
+      "windowLayout",
+      "rememberPlaces",
+      "windowTitles",
+      "borderlessWindows",
+    ],
     links: ["launch.fpsCap", "acct.main"],
   },
   {

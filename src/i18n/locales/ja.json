@@ -1673,6 +1673,8 @@
   "accounts.detail.muteDiscordShort": "このアカウントのクライアントの通知を送りません",
   "settings.protectMain": "すべて選択で MAIN を除外",
   "settings.protectMainHint": "すべて選択（Ctrl+A、見出しのチェック、起動のすべて選択）は MAIN アカウントを飛ばします。手動でチェックすることはできます。",
+  "settings.borderlessWindows": "Roblox のウィンドウを枠なしにする",
+  "settings.borderlessWindowsHint": "現在および今後開く Roblox ウィンドウのタイトルバーと枠を非表示にします。移動やサイズ変更をするにはオフにしてください。",
   "settings.windowTitles": "Robloxウィンドウに名前を付ける",
   "settings.windowTitlesHint": "各クライアントのウィンドウタイトルにアカウントを表示し、タスクバーやAlt+Tabで見分けられるようにします。",
   "settings.windowTitlesMore": "タイトルは「Alt 3 · Blox Fruits - Roblox」になります。別名は別名を、なければ表示名を使います。オフにすると元のタイトルに戻ります。タイトルでウィンドウを探すOBSのウィンドウキャプチャは、別のRobloxウィンドウに切り替わることがあります。オンにした後、OBSでウィンドウを選び直してください。",

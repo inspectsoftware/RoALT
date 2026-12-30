@@ -1793,6 +1793,8 @@
   "accounts.detail.muteDiscordShort": "Bez upozorenja o njegovim klijentima",
   "settings.protectMain": "Izostavi MAIN iz odabira svih",
   "settings.protectMainHint": "Odaberi sve (Ctrl+A, polje u zaglavlju, Odaberi sve u Pokretanju) preskače MAIN račun. I dalje ga možeš označiti ručno.",
+  "settings.borderlessWindows": "Roblox prozori bez okvira",
+  "settings.borderlessWindowsHint": "Sakrij naslovnu traku i rubove trenutnih i novih Roblox prozora. Isključi za ponovno pomjeranje i promjenu veličine.",
   "settings.windowTitles": "Imenuj Roblox prozore",
   "settings.windowTitlesHint": "Naslov prozora svakog klijenta pokazuje njegov račun, pa ih traka zadataka i Alt+Tab razlikuju.",
   "settings.windowTitlesMore": "Naslov postaje \"Alt 3 · Blox Fruits - Roblox\". Nadimak koristi nadimak, inače ime za prikaz. Isključeno vraća izvorne naslove. OBS izvori Window Capture koji prozor traže po naslovu mogu preći na drugi Roblox prozor: nakon uključivanja ponovo odaberi prozor u OBS-u.",

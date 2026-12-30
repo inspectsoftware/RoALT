@@ -298,6 +298,9 @@ pub(crate) fn set_settings(app: &AppHandle, s: &App, patch: SettingsPatch) -> Re
     if let Some(t) = patch.window_titles {
         v.window_titles = t
     }
+    if let Some(b) = patch.borderless_windows {
+        v.borderless_windows = b
+    }
     if let Some(m) = patch.streamer_mode {
         v.streamer_mode = m
     }

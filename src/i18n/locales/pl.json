@@ -1793,6 +1793,8 @@
   "accounts.detail.muteDiscordShort": "Brak alertów o jego klientach",
   "settings.protectMain": "Pomijaj MAIN przy zaznaczaniu wszystkich",
   "settings.protectMainHint": "Zaznacz wszystkie (Ctrl+A, pole w nagłówku, Zaznacz wszystkie w Uruchamianiu) pomija konto MAIN. Nadal możesz zaznaczyć je ręcznie.",
+  "settings.borderlessWindows": "Okna Roblox bez ramek",
+  "settings.borderlessWindowsHint": "Ukrywa pasek tytułu i ramki obecnych i nowych okien Roblox. Wyłącz, aby znów móc je przesuwać i zmieniać ich rozmiar.",
   "settings.windowTitles": "Nazywaj okna Robloxa",
   "settings.windowTitlesHint": "Tytuł okna każdego klienta pokazuje jego konto, więc pasek zadań i Alt+Tab je rozróżniają.",
   "settings.windowTitlesMore": "Tytuł zmienia się na „Alt 3 · Blox Fruits - Roblox”. Alias używa aliasu, a gdy go nie ma, nazwy wyświetlanej. Wyłączone przywraca pierwotne tytuły. Źródła Przechwytywania okna w OBS, które szukają okna po tytule, mogą przeskoczyć na inne okno Robloxa: po włączeniu wybierz okno w OBS ponownie.",

@@ -53,7 +53,9 @@ pub use placement::small_size;
 #[cfg(windows)]
 pub use placement::{micro, place, tile};
 #[cfg(windows)]
-pub use sizing::{client_in_frame, default_frame, drag_style, frame_of, free_resize, set_style, style_of};
+pub use sizing::{
+    client_in_frame, default_frame, drag_style, frame_of, free_resize, restore_frames, set_style, style_of,
+};
 #[cfg(windows)]
 pub use tiny_clients::{sweep, user_sized};
 #[cfg(windows)]

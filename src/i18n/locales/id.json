@@ -1673,6 +1673,8 @@
   "accounts.detail.muteDiscordShort": "Tidak ada peringatan tentang kliennya",
   "settings.protectMain": "Jangan ikutkan MAIN saat pilih semua",
   "settings.protectMainHint": "Pilih semua (Ctrl+A, kotak di header, Pilih semua di Luncurkan) melewati akun MAIN kamu. Kamu tetap bisa mencentangnya manual.",
+  "settings.borderlessWindows": "Jendela Roblox tanpa bingkai",
+  "settings.borderlessWindowsHint": "Sembunyikan bilah judul dan bingkai jendela Roblox yang ada dan yang baru. Nonaktifkan untuk menggeser atau mengubah ukurannya lagi.",
   "settings.windowTitles": "Beri nama jendela Roblox",
   "settings.windowTitlesHint": "Judul jendela setiap klien menampilkan akunnya, jadi taskbar dan Alt+Tab bisa membedakannya.",
   "settings.windowTitlesMore": "Judulnya menjadi \"Alt 3 · Blox Fruits - Roblox\". Alias memakai alias, atau nama tampilan jika tidak ada. Mati mengembalikan judul aslinya. Sumber Window Capture OBS yang mencari jendela lewat judulnya bisa berpindah ke jendela Roblox lain: pilih ulang jendelanya di OBS setelah menyalakan ini.",

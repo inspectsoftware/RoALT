@@ -1767,6 +1767,8 @@
   "accounts.detail.muteDiscordShort": "No alerts about its clients",
   "settings.protectMain": "Keep MAIN out of select-all",
   "settings.protectMainHint": "Select all (Ctrl+A, the header box, Launch's Select all) skips your MAIN account. You can still tick it by hand.",
+  "settings.borderlessWindows": "Borderless Roblox windows",
+  "settings.borderlessWindowsHint": "Hide the title bar and resize borders on current and new Roblox windows. Turn off to drag or resize them again.",
   "settings.windowTitles": "Name Roblox windows",
   "settings.windowTitlesHint": "Each client's window title shows its account, so the taskbar and Alt+Tab tell them apart.",
   "settings.windowTitlesMore": "The title becomes \"Alt 3 · Blox Fruits - Roblox\". Alias uses the alias, else the display name. Off puts the original titles back. OBS Window Capture sources that find a window by its title may jump to another Roblox window: pick the window again in OBS after turning this on.",

@@ -118,6 +118,9 @@ impl Tracker {
                         let list: Vec<_> = clients.iter().map(|c| (c.1, s.tracker.get(&c.0).filter(|i| i.micro).map(|i| i.micro_size.unwrap_or(size)))).collect();
                         tauri::async_runtime::spawn_blocking(move || {
                             let _sweeping = sweeping;
+                            #[cfg(windows)]
+                            window::sweep(&list, v.borderless_windows);
+                            #[cfg(not(windows))]
                             window::sweep(&list);
                         });
                     }

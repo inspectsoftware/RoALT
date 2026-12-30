@@ -1973,6 +1973,8 @@
   "accounts.detail.muteDiscordShort": "لا تنبيهات عن عملائه",
   "settings.protectMain": "استبعاد MAIN من تحديد الكل",
   "settings.protectMainHint": "تحديد الكل (Ctrl+A، ومربع العنوان، وتحديد الكل في التشغيل) يتخطى حساب MAIN. لا يزال بإمكانك تحديده يدويًا.",
+  "settings.borderlessWindows": "نوافذ Roblox بلا حدود",
+  "settings.borderlessWindowsHint": "أخفِ شريط العنوان وحدود تغيير الحجم للنوافذ الحالية والجديدة. عطّل الخيار لسحب النوافذ أو تغيير حجمها مجددًا.",
   "settings.windowTitles": "تسمية نوافذ Roblox",
   "settings.windowTitlesHint": "يعرض عنوان نافذة كل عميل حسابه، فيميّز شريط المهام وAlt+Tab بينها.",
   "settings.windowTitlesMore": "يصبح العنوان \"Alt 3 · Blox Fruits - Roblox\". الاسم المستعار يستخدم الاسم المستعار، وإلا اسم العرض. إيقاف يعيد العناوين الأصلية. مصادر التقاط النافذة في OBS التي تجد النافذة بعنوانها قد تنتقل إلى نافذة Roblox أخرى: اختر النافذة من جديد في OBS بعد تشغيل هذا الخيار.",

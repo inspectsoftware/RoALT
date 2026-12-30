@@ -83,6 +83,16 @@ export const LAUNCHING_ENTRIES: readonly Entry[] = [
     aliases: ["title", "taskbar", "alt tab", "obs", "rename", "window name"],
   },
   {
+    id: "borderlessWindows",
+    place: launching,
+    when: (c) => c.caps.os === "windows" && c.caps.windowControl,
+    label: "settings.borderlessWindows",
+    hint: "settings.borderlessWindowsHint",
+    field: "borderlessWindows",
+    control: SWITCH,
+    aliases: ["borderless", "title bar", "frame"],
+  },
+  {
     id: "autoRejoin",
     place: launching,
     label: "settings.autoRejoin",

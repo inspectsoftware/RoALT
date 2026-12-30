@@ -96,7 +96,7 @@ fn keep_tiny(pid: u32, hwnd: HWND, recent: bool) {
     });
 }
 
-pub fn sweep(clients: &[(u32, Option<(u32, u32)>)]) {
+pub fn sweep(clients: &[(u32, Option<(u32, u32)>)], borderless: bool) {
     {
         let recent: Vec<u32> = TINY_TRIED
             .lock()
@@ -118,8 +118,11 @@ pub fn sweep(clients: &[(u32, Option<(u32, u32)>)]) {
         drop(t);
         TINY_TRIED.lock().unwrap_or_else(|e| e.into_inner()).retain(|pid, _| clients.iter().any(|c| c.0 == *pid));
         for &(pid, _) in clients {
-            if let Some((hwnd, false)) = process::main_window(pid) {
-                keep_tiny(pid, hwnd, recent.contains(&pid));
+            if let Some((hwnd, minimized)) = process::main_window(pid) {
+                super::sizing::FRAMES.sync(hwnd, borderless);
+                if !minimized {
+                    keep_tiny(pid, hwnd, recent.contains(&pid));
+                }
             }
         }
     }
